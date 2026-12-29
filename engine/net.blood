@@ -1,0 +1,93 @@
+/// The only way out to the internet: HTTPS to two fixed hosts through Windows' own WinHTTP.
+/// No redirects, no cookies, no stored sign-ins, a time limit and a size limit.
+/// Errors carry no text, so no address, key or answer can end up in a message.
+namespace watchsub.net
+
+/// Every host this program may talk to.
+@derive(Copy, Eq, Show) pub enum Host { YouTube, Facebook }
+@derive(Copy) pub enum Error { NoNet, TooBig }
+
+/// One request. `header` is a whole "Name: value" line or empty; a `form` makes it a POST.
+/// No `Show` here on purpose: a request holds secrets.
+pub struct Ask { host: Host, path: str, header: str = "", form: str = "" }
+pub struct Reply { status: u32, body: Vec<u8> }
+
+pub shareable service Net { fn send(ask: Ask) -> Reply fails { Error } }
+
+/// Longest answer we read, in bytes.
+pub const LIMIT: u64 = 262_144
+/// Longest one step (name lookup, connect, send, each read) may take, in ms.
+const STEP_MS: i32 = 10_000
+/// Longest a whole request may take, in ms.
+const WHOLE_MS: u64 = 30_000
+
+pub shareable extern service Http {
+    fn open(@ptr agent: [u16], access: u32, proxy: u64, bypass: u64, flags: u32) -> u64 = "WinHttpOpen"
+    fn timeouts(h: u64, resolve: i32, connect: i32, send: i32, receive: i32) -> i32 = "WinHttpSetTimeouts"
+    fn option(h: u64, which: u32, mut value: u32, size: u32) -> i32 = "WinHttpSetOption"
+    fn connect(h: u64, @ptr host: [u16], port: u16, zero: u32) -> u64 = "WinHttpConnect"
+    fn request(h: u64, @ptr verb: [u16], @ptr path: [u16], ver: u64, referer: u64, accept: u64, flags: u32) -> u64 = "WinHttpOpenRequest"
+    fn send(h: u64, @ptr headers: [u16], hlen: u32, @ptr body: [u8], blen: u32, total: u32, ctx: u64) -> i32 = "WinHttpSendRequest"
+    fn receive(h: u64, zero: u64) -> i32 = "WinHttpReceiveResponse"
+    fn status(h: u64, level: u32, name: u64, mut out: u32, mut len: u32, index: u64) -> i32 = "WinHttpQueryHeaders"
+    fn read(h: u64, @ptr mut out: [u8], cap: u32, mut got: u32) -> i32 = "WinHttpReadData"
+    fn close(h: u64) -> i32 = "WinHttpCloseHandle"
+    fn ticks() -> u64 = "GetTickCount64"
+}
+
+const AUTOMATIC_PROXY: u32 = 4
+const SECURE: u32 = 0x0080_0000
+const DISABLE_FEATURE: u32 = 63
+/// Cookies, redirects and automatic sign-in: all off.
+const COOKIES_REDIRECTS_LOGINS: u32 = 7
+const STATUS_AS_NUMBER: u32 = 0x2000_0013
+
+pub fn address(h: Host) -> str {
+    match h { .YouTube => "youtube.googleapis.com", .Facebook => "graph.facebook.com" }
+}
+
+pub layer Net.Live: Net needs { Http } {
+    fn send(ask: Ask) -> Reply fails { Error } { talk(ask)? }
+}
+
+priv fn talk(ask: Ask) -> Reply needs { Http } fails { Error } {
+    let begun = Http.ticks()
+    let session = Http.open(watchsub.win.wide("WatchSub"), AUTOMATIC_PROXY, 0, 0, 0)
+    if session == 0 { fail .NoNet }
+    defer Http.close(session)
+    if Http.timeouts(session, STEP_MS, STEP_MS, STEP_MS, STEP_MS) == 0 { fail .NoNet }
+    let line = Http.connect(session, watchsub.win.wide(address(ask.host)), 443, 0)
+    if line == 0 { fail .NoNet }
+    defer Http.close(line)
+    let verb = if ask.form.is_empty() { "GET" } else { "POST" }
+    let req = Http.request(line, watchsub.win.wide(verb), watchsub.win.wide(ask.path), 0, 0, 0, SECURE)
+    if req == 0 { fail .NoNet }
+    defer Http.close(req)
+    let off: u32 = COOKIES_REDIRECTS_LOGINS
+    if Http.option(req, DISABLE_FEATURE, mut off, 4) == 0 { fail .NoNet }
+
+    let head = "Accept: application/json\r\n"
+    if !ask.header.is_empty() { head.push(ask.header); head.push("\r\n") }
+    if !ask.form.is_empty() { head.push("Content-Type: application/x-www-form-urlencoded\r\n") }
+    let wide_head = watchsub.win.wide(head)
+    let size = ask.form.len().to_u32()
+    let sent = Http.send(req, wide_head, 0xFFFF_FFFF, std.bytes.of_str(ask.form), size, size, 0)
+    watchsub.win.wipe(mut head)
+    watchsub.win.wipe_wide(mut wide_head)
+    if sent == 0 || Http.receive(req, 0) == 0 { fail .NoNet }
+
+    let status: u32 = 0
+    let four: u32 = 4
+    if Http.status(req, STATUS_AS_NUMBER, 0, mut status, mut four, 0) == 0 { fail .NoNet }
+    let body: Vec<u8> = []
+    let chunk = Vec.filled<u8>(8192, 0u8)
+    while true {
+        let got: u32 = 0
+        if Http.read(req, mut chunk, 8192, mut got) == 0 || Http.ticks() - begun > WHOLE_MS { fail .NoNet }
+        if got == 0 { break }
+        if body.len() + got.to_u64() > LIMIT { fail .TooBig }
+        body.push_bytes(chunk[0..got.to_u64()])
+    }
+    watchsub.win.wipe_bytes(mut chunk)
+    Reply { status, body }
+}

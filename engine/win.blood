@@ -1,0 +1,34 @@
+/// Small helpers for calling Windows.
+namespace watchsub.win
+
+/// UTF-16 with a closing NUL, the text form every "W" call wants.
+pub fn wide(t: str) -> Vec<u16> {
+    let w = Vec.with_capacity<u16>(t.len() + 1)
+    for c in t.chars() {
+        if c < 0x10000 {
+            w.push(c.to_u16())
+        } else {
+            let r = c - 0x10000
+            w.push((0xD800 + (r >> 10)).to_u16())
+            w.push((0xDC00 + (r & 0x3FF)).to_u16())
+        }
+    }
+    w.push(0u16)
+    w
+}
+
+/// Overwrites text that held a secret, then empties it.
+pub fn wipe(mut t: str) { std.text.zeroize(mut t); t.clear() }
+
+pub fn wipe_bytes(mut b: Vec<u8>) {
+    for x in mut b { x = 0u8 }
+    b.clear()
+}
+
+pub fn wipe_wide(mut b: Vec<u16>) {
+    for x in mut b { x = 0u16 }
+    b.clear()
+}
+
+/// Wall-clock seconds since 1970.
+pub fn now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }

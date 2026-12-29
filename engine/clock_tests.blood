@@ -1,0 +1,97 @@
+namespace watchsub.clock
+
+test "a start reads at once only when the last good read is old" {
+    assert due(first(0, 5_000), 5_000)
+    assert due(first(4_100, 5_000), 5_000)
+    assert !due(first(4_101, 5_000), 5_000)
+    assert first(4_101, 5_000).next == 5_001
+    assert due(first(9_000, 5_000), 5_000)
+}
+
+test "failures wait 15, 30, 60, 60 minutes and a good read resets" {
+    let p = Plan {}
+    let waits: [i64; 4] = [900, 1800, 3600, 3600]
+    for w in waits { p = bad(p, 1_000); assert p.next == 1_000 + w }
+    p = good(1_000)
+    assert p.fails == 0 && p.next == 1_900
+}
+
+test "eight hours of sleep end in one read" {
+    let now: i64 = 100_000
+    let p = good(now)
+    let reads: u64 = 0
+    now += 8 * 3600
+    assert slept(p.next, now)
+    for _i in 0..50 {
+        if due(p, now) { reads += 1; p = good(now) }
+        now += 10
+    }
+    assert reads == 1
+}
+
+test "a clock set back does not stop the reads" {
+    assert sane(Plan { next: 500_000 }, 1_000).next == 1_900
+    assert sane(Plan { next: 1_500 }, 1_000).next == 1_500
+}
+
+test "failures wait at least the chosen pause" {
+    let cases: [(i64, [i64; 4]); 4] = [
+        (900, [900, 1_800, 3_600, 3_600]), (1_800, [1_800, 1_800, 3_600, 3_600]),
+        (3_600, [3_600, 3_600, 3_600, 3_600]), (10_800, [10_800, 10_800, 10_800, 10_800]),
+    ]
+    for c in cases {
+        let p = Plan {}
+        for w in c.1 { p = bad(p, 1_000, c.0); assert p.next == 1_000 + w }
+        assert good(1_000, c.0).next == 1_000 + c.0
+    }
+}
+
+test "no network right after a start: one more try after a minute, then the usual rule" {
+    let p = first(0, 1_000)
+    p = no_net(p, 1_000)
+    assert p.next == 1_060 && p.fails == 0
+    p = no_net(p, 1_060)
+    assert p.next == 1_960 && p.fails == 1
+    // Not after a good read, and not for another kind of failure.
+    assert no_net(good(5_000), 5_900).next == 6_800
+    assert bad(first(0, 1_000), 1_000).next == 1_900
+}
+
+test "another pause counts from the last good read" {
+    let p = good(10_000, 900)
+    assert changed(p, 10_000, 10_300, 3_600).next == 13_600
+    assert changed(p, 10_000, 10_300, 900).next == 10_900
+    // Read an hour ago at a pause of 3 hours: at once with 15 minutes.
+    assert due(changed(good(10_000, 10_800), 10_000, 13_600, 900), 13_600)
+}
+
+test "pressing through the choices reads at most once" {
+    for fails_now in [false, true] {
+        let now: i64 = 50_000
+        let at = now - 4_000
+        let p = good(at, 10_800)
+        let reads: u64 = 0
+        for _round in 0..5 {
+            for c in CHOICES {
+                p = changed(p, at, now, c)
+                if due(p, now) {
+                    reads += 1
+                    if fails_now { p = no_net(p, now, c) } else { at = now; p = good(now, c) }
+                }
+                now += 1
+            }
+        }
+        assert reads == 1
+    }
+}
+
+test "a long pause alone does not make a number old" {
+    assert !old(1_000, 0, 1_000 + 20_000)
+    assert !old(1_000, 1, 1_000 + 20_000)
+    assert !old(1_000, 2, 1_000 + 10_799)
+    assert old(1_000, 2, 1_000 + 10_800)
+    assert allowed(1_800) == 1_800 && allowed(7) == EVERY && allowed(-900) == EVERY
+    // The clock was set back while 3 hours are chosen.
+    assert sane(Plan { next: 12_000 }, 1_500, 10_800).next == 12_000
+    assert sane(Plan { next: 500_000 }, 1_000, 10_800).next == 11_800
+}

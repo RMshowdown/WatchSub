@@ -1,0 +1,59 @@
+/// The mascot inside the program, in the same form as a mascot file. Used when there is no file or it is broken.
+namespace watchsub.mascot
+
+pub const BUILT_IN: str = """
+    # WatchSub mascot file. Text frames, one letter = one dot, "." = see-through.
+    # open and shut: 12 rows of 14. step1 and step2 (legs): 3 rows of 14. It looks to the left.
+    name = Pelican
+    case = #ff6a13
+    case_dark = #b84300
+    outline = none
+    rest = shut
+    hat = 9
+
+    [colors]
+    W = #fff4e0
+    S = #ffc9a0
+    O = #ff8a00
+    Y = #ffc400
+    R = #e0204a
+    K = #000000
+
+    [open]
+    ........W.W...
+    OOO....WWWWW..
+    OOOOOOWWWWWWW.
+    ..OOOOWKKWWWW.
+    ......WKKWWWW.
+    ......RWWWWWW.
+    ......RWWWWWW.
+    Y.....RWWWWWWW
+    YY..RRRWSSSSWW
+    YYYYYYYWSSSSSW
+    YYYYYYYWWSSSWW
+    .YYYYY.WWWWWW.
+
+    [shut]
+    ........W.W...
+    .......WWWWW..
+    ......WWWWWWW.
+    ......WKKWWWW.
+    ......WKKWWWW.
+    OOOOOOOWWWWWW.
+    OOOOOOOWWWWWW.
+    YYYYYYYWWWWWWW
+    YYYYYYYWSSSSWW
+    .YYYYYYWSSSSSW
+    ..YYYY.WWSSSWW
+    .......WWWWWW.
+
+    [step1]
+    .......O..O...
+    .......O..O...
+    .....OOO.OOO..
+
+    [step2]
+    ......O....O..
+    .....O.....O..
+    ....OOO..OOO..
+    """

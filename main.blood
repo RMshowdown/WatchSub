@@ -1,0 +1,15 @@
+/// WatchSub: follower counts on a small dot display. `--sample` runs it with invented numbers.
+namespace watchsub
+
+pub fn main() -> u8 {
+    let args = provide { std.sys.Host } { std.os.args() }
+    let empty = args.contains("--sample=empty")
+    if empty || args.contains("--sample") {
+        provide { std.sys.Host, std.sys.Threads.Live, watchsub.window.Pretend, watchsub.secret.Crypt, watchsub.engine.Wait, watchsub.autostart.Reg, ui.WindowHost, watchsub.window.Win } {
+            return watchsub.window.run(watchsub.window.Options { sample: true, empty, marks: false })
+        }
+    }
+    provide { std.sys.Host, std.sys.Threads.Live, watchsub.net.Http, watchsub.net.Net.Live, watchsub.secret.Crypt, watchsub.engine.Wait, watchsub.autostart.Reg, ui.WindowHost, watchsub.window.Win } {
+        watchsub.window.run(watchsub.window.Options {})
+    }
+}

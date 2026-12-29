@@ -1,0 +1,42 @@
+/// The short form of a number: full up to 9,999, then three digits with K, M or B. Always rounded down.
+namespace watchsub.short
+
+/// 9999 -> "9,999", 12345 -> "12.3K", 999999 -> "999K", 1230000 -> "1.23M", 10000 -> "10K".
+pub fn short(n: u64) -> str {
+    if n <= 9_999 { return full(n) }
+    let unit: u64 = 1_000
+    let mark = "K"
+    if n >= 1_000_000_000 { unit = 1_000_000_000; mark = "B" } else if n >= 1_000_000 { unit = 1_000_000; mark = "M" }
+    let whole = n / unit
+    let hundredths = n % unit * 100 / unit
+    let out = full(whole)
+    if whole < 10 {
+        push_part(mut out, hundredths, 2)
+    } else if whole < 100 {
+        push_part(mut out, hundredths / 10, 1)
+    }
+    out.push(mark)
+    out
+}
+
+/// Every digit, with commas: 1234567 -> "1,234,567".
+pub fn full(n: u64) -> str {
+    let digits = "$n"
+    let out = ""
+    for i in 0..digits.len() {
+        if i > 0 && (digits.len() - i) % 3 == 0 { out.push(",") }
+        out.push_byte(digits.byte(i))
+    }
+    out
+}
+
+/// Adds ".23", without zeros at the end.
+priv fn push_part(mut out: str, part: u64, places: u64) {
+    let p = part
+    let left = places
+    while left > 0 && p % 10 == 0 { p /= 10; left -= 1 }
+    if left == 0 { return }
+    out.push(".")
+    if left == 2 && p < 10 { out.push("0") }
+    out.push("$p")
+}

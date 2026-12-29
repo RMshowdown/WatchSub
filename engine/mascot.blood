@@ -1,0 +1,128 @@
+/// Reads a mascot from a text file, so everyone can put in their own. One letter is one dot, "." is see-through.
+/// Four pictures: `open` and `shut` (14 wide, 12 high), `step1` and `step2` (the legs, 14 wide, 3 high).
+namespace watchsub.mascot
+
+pub const WIDE: u64 = 14
+pub const BODY: u64 = 12
+pub const LEGS: u64 = 3
+/// Where a person puts their own mascot, inside the data folder.
+pub const FILE: str = "mascot.txt"
+
+/// A dot is 0 for see-through, else the colour's place in `colors` plus one. Rows follow each other, 14 dots each.
+@derive(Eq, Show) pub struct Mascot {
+    name: str = ""
+    case: u32 = 0                       // colours are 0xRRGGBB
+    case_dark: u32 = 0
+    outline: Option<u32> = .None
+    rest_open: bool = false             // the mouth when standing still
+    hat: u64 = 0                        // the column a hat sits on
+    colors: Vec<u32> = []
+    open: Vec<u8> = []
+    shut: Vec<u8> = []
+    step1: Vec<u8> = []
+    step2: Vec<u8> = []
+}
+
+/// The person's own mascot, or the built-in one if there is no file or anything in it is wrong.
+pub fn load(dir: str) -> Mascot needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(std.path.join(dir, FILE), 65_536) catch { std.sys.IoError { .. } => return built_in() }
+    let text = raw.to_str() catch { std.Malformed { .. } => return built_in() }
+    read(text) ?? built_in()
+}
+
+pub fn built_in() -> Mascot { read(BUILT_IN) ?? Mascot {} }
+
+/// `.None` if a picture has a wrong size, uses a letter without a colour, or a needed line is missing.
+pub fn read(text: str) -> Option<Mascot> {
+    let m = Mascot {}
+    let letters: Vec<u8> = []
+    let part = ""
+    let have_case: u64 = 0
+    // Pictures may stand before the colours in the file, so they are turned into dots at the end.
+    let pictures = Map.new<str, Vec<str>>()
+    for raw in text.lines() {
+        let line = raw.trim()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") {
+            if !line.ends_with("]") { return .None }
+            part = line[1..line.len() - 1].clone()
+            continue
+        }
+        if part != "" && part != "colors" {
+            let rows = pictures.lookup(part) ?? []
+            rows.push(move line)
+            pictures.insert(part.clone(), move rows)
+            continue
+        }
+        let eq = std.text.find(line, "=") catch { NotFound { .. } => return .None }
+        let key = line[0..eq].trim()
+        let value = line[eq + 1..line.len()].trim()
+        if part == "colors" {
+            if key.len() != 1 || key == "." || letters.contains(key.byte(0)) || letters.len() >= 60 { return .None }
+            let .Some(c) = color(value) else { return .None }
+            letters.push(key.byte(0))
+            m.colors.push(c)
+            continue
+        }
+        match key {
+            "name" => m.name = move value
+            "case" | "case_dark" | "outline" => {
+                if key == "outline" && value == "none" { continue }
+                let .Some(c) = color(value) else { return .None }
+                match key {
+                    "case" => { m.case = c; have_case += 1 }
+                    "case_dark" => { m.case_dark = c; have_case += 1 }
+                    _ => m.outline = .Some(c)
+                }
+            }
+            "rest" => {
+                if value != "open" && value != "shut" { return .None }
+                m.rest_open = value == "open"
+            }
+            "hat" => {
+                let .Some(n) = watchsub.place.typed_number(value) else { return .None }
+                if n >= WIDE { return .None }
+                m.hat = n
+            }
+            _ => {}
+        }
+    }
+    if have_case != 2 { return .None }
+    let .Some(open) = dots(pictures.lookup("open") ?? [], BODY, letters) else { return .None }
+    let .Some(shut) = dots(pictures.lookup("shut") ?? [], BODY, letters) else { return .None }
+    let .Some(step1) = dots(pictures.lookup("step1") ?? [], LEGS, letters) else { return .None }
+    let .Some(step2) = dots(pictures.lookup("step2") ?? [], LEGS, letters) else { return .None }
+    m.open = move open
+    m.shut = move shut
+    m.step1 = move step1
+    m.step2 = move step2
+    .Some(m)
+}
+
+priv fn dots(rows: Vec<str>, high: u64, letters: Vec<u8>) -> Option<Vec<u8>> {
+    if rows.len() != high { return .None }
+    let out = Vec.with_capacity<u8>(high * WIDE)
+    for r in rows {
+        if r.len() != WIDE { return .None }
+        for i in 0..WIDE {
+            if r.byte(i) == 46 { out.push(0u8); continue }
+            let at: u64 = 0
+            while at < letters.len() && letters[at] != r.byte(i) { at += 1 }
+            if at == letters.len() { return .None }
+            out.push((at + 1).to_u8())
+        }
+    }
+    .Some(out)
+}
+
+/// "#ff6a13" -> 0xff6a13
+priv fn color(t: str) -> Option<u32> {
+    if t.len() != 7 || !t.starts_with("#") { return .None }
+    let n: u32 = 0
+    for i in 1..7 {
+        let b = t.byte(i)
+        let v = if b >= 48 && b <= 57 { b - 48 } else if b >= 97 && b <= 102 { b - 87 } else if b >= 65 && b <= 70 { b - 55 } else { return .None }
+        n = n * 16 + v.to_u32()
+    }
+    .Some(n)
+}

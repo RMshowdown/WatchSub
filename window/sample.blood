@@ -1,0 +1,57 @@
+/// Sample mode: `WatchSub.exe --sample`. Invented numbers and names, made-up answers, no connection to anywhere,
+/// its own folder and its own registry key. For pictures, for tests, and for a look before connecting anything.
+///   = up   - down   t next place   o old number
+/// Pasting a key that contains "bad", "off", "none" or "nonet" shows that refusal; anything else connects.
+namespace watchsub.window
+
+pub const PLAY_KEYS: [u32; 4] = [61, 45, 116, 111]
+pub const SAMPLE_KEY: str = r"Software\WatchSubSample"
+
+pub fn sample_state(now: i64) -> watchsub.keep.State {
+    watchsub.keep.State {
+        tiktok: invented("", 842, now), youtube: invented("@ช่องตัวอย่าง", 12_300, now), facebook: invented("เพจตัวอย่าง", 1_234, now)
+    }
+}
+
+fn invented(name: str, count: u64, now: i64) -> watchsub.keep.Last {
+    watchsub.keep.Last { on: true, name: name.clone(), known: true, count, at: now, top: watchsub.marks.reached(count) }
+}
+
+/// A key of sample mode: news as if it came from a platform.
+pub fn S.play_key(mut s: S, key: u32) {
+    if key == 116 { s.turn(); return }
+    if !s.any() { return }
+    let place = watchsub.face.PLACES[s.at]
+    let n = s.spots[s.at].count
+    if key == 111 { s.spots[s.at].at = s.wall - 5 * 3600; s.spots[s.at].missed = 2; return }
+    let to = if key == 61 { n + 19 + n / 1000 * 7 } else { n - std.num.min(n, 3) }
+    s.hear(.Count { place, answer: .Number { n: to }, at: s.wall })
+}
+
+/// Answers like the platforms, after a second.
+pub layer Pretend: watchsub.net.Net needs { std.sys.Clock } {
+    fn send(ask: watchsub.net.Ask) -> watchsub.net.Reply fails { watchsub.net.Error } {
+        std.sys.Clock.sleep(std.time.millis(1_000))
+        if has(ask, "nonet") { fail .NoNet }
+        if ask.host is .YouTube {
+            if has(ask, "bad") { return reply(400, r#"{"error":{"code":400,"details":[{"reason":"API_KEY_INVALID"}]}}"#) }
+            if has(ask, "off") { return reply(403, r#"{"error":{"code":403,"errors":[{"reason":"accessNotConfigured"}]}}"#) }
+            if has(ask, "none") { return reply(200, r#"{"kind":"youtube#channelListResponse"}"#) }
+            return reply(200, r#"{"kind":"youtube#channelListResponse","items":[{"id":"UCsample","snippet":{"title":"@ช่องตัวอย่าง"},"statistics":{"subscriberCount":"12300","hiddenSubscriberCount":false}}]}"#)
+        }
+        if ask.path.contains("access_token") && !ask.form.is_empty() {
+            if ask.form.contains("client_secret=bad") { return reply(400, r#"{"error":{"code":1}}"#) }
+            if has(ask, "bad") { return reply(400, r#"{"error":{"code":190}}"#) }
+            return reply(200, if has(ask, "none") { r#"{"access_token":"none"}"# } else { r#"{"access_token":"sample"}"# })
+        }
+        if ask.path.ends_with("/me/permissions") { return reply(200, r#"{"data":[{"permission":"pages_show_list","status":"granted"},{"permission":"pages_read_engagement","status":"granted"}]}"#) }
+        if ask.path.contains("/me/accounts") {
+            return reply(200, if has(ask, "none") { r#"{"data":[]}"# } else { r#"{"data":[{"id":"1","name":"เพจตัวอย่าง","access_token":"sample"},{"id":"2","name":"เพจตัวอย่าง 2","access_token":"sample"}]}"# })
+        }
+        reply(200, r#"{"followers_count":1234}"#)
+    }
+}
+
+fn has(ask: watchsub.net.Ask, word: str) -> bool { ask.header.contains(word) || ask.form.contains(word) }
+
+fn reply(status: u32, text: str) -> watchsub.net.Reply { watchsub.net.Reply { status, body: std.bytes.of_str(text) } }

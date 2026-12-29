@@ -1,0 +1,98 @@
+namespace watchsub.window
+
+fn fresh() -> S {
+    let s = S.from_file(watchsub.mascot.built_in(), sample_state(1_000))
+    s.now = 1
+    s.wall = 1_000
+    s.today = 20_300_101
+    s.screen = Area { right: 1920.0, bottom: 1040.0 }
+    s
+}
+fn number(p: watchsub.place.Place, n: u64) -> watchsub.desk.News { .Count { place: p, answer: .Number { n }, at: 1_000 } }
+fn finish(mut s: S) { while s.film is .Some(_) { s.next_shot() } }
+
+test "a change on another place turns there first, then plays, and only once" {
+    let s = fresh()
+    assert s.at == 0 && s.film is .None
+    s.hear(number(.YouTube, 12_319))
+    assert s.at == 1 && s.spots[1].shown == 12_300 && s.film is .Some(_)
+    finish(mut s)
+    assert s.spots[1].shown == 12_319 && s.film is .None && s.turn_at > 0
+    s.hear(number(.YouTube, 12_319))
+    assert s.film is .None
+}
+
+test "nothing plays while the settings are open or the PC is locked, and it is made up for later" {
+    let s = fresh()
+    s.menu()
+    s.hear(number(.TikTok, 900))
+    assert s.film is .None && s.spots[0].shown == 842
+    s.close()
+    assert s.film is .Some(_)
+    let l = fresh()
+    l.locked = true
+    l.hear(number(.TikTok, 900))
+    assert l.film is .None && l.turn_at > 0
+    l.locked = false
+    l.turn()
+    assert l.spots[0].shown == 900
+}
+
+test "animation effects off: changes at once" {
+    let s = fresh()
+    s.calm = true
+    s.hear(number(.TikTok, 900))
+    assert s.film is .None && s.spots[0].shown == 900
+}
+
+test "secrets leave the fields when the page is left, on success, and the wrong one on refusal" {
+    let s = fresh()
+    s.spots[1] = Spot {}
+    s.open(.Connect { place: .YouTube })
+    s.go()
+    assert s.orders.is_empty()
+    s.pasted(.Key, "AIzaSample")
+    s.form.channel = "@sample"
+    s.go()
+    assert s.orders.len() == 1 && s.step is .Checking
+    s.go()
+    assert s.orders.len() == 1
+    s.hear(.Refused { place: .YouTube, why: .NoNet })
+    assert s.form.key == "AIzaSample"
+    s.go()
+    s.hear(.Refused { place: .YouTube, why: .WrongKey })
+    assert s.form.key.is_empty() && s.form.channel == "@sample" && !s.ready()
+    s.pasted(.Key, "AIzaSample")
+    s.go()
+    s.hear(.Connected { place: .YouTube, name: "x" })
+    assert s.form.key.is_empty() && s.step is .Done && s.at == 1
+    s.open(.Connect { place: .Facebook })
+    s.step = .Empty
+    s.pasted(.Token, "tok")
+    s.back()
+    assert s.form.token.is_empty() && s.page == .Settings
+}
+
+test "an answer that comes after the page was left does not open it again" {
+    let s = fresh()
+    s.spots[1] = Spot {}
+    s.open(.Connect { place: .YouTube })
+    s.pasted(.Key, "AIzaSample")
+    s.form.channel = "@sample"
+    s.go()
+    s.close()
+    s.hear(.Refused { place: .YouTube, why: .WrongKey })
+    assert s.page == .Shut && s.waiting is .None
+}
+
+test "disconnecting needs two presses, and the face goes on to the next place" {
+    let s = fresh()
+    s.at = 1
+    s.open(.Connect { place: .YouTube })
+    s.forget()
+    assert s.orders.is_empty()
+    s.forget()
+    assert s.orders.len() == 1
+    s.hear(.Forgotten { place: .YouTube })
+    assert s.at == 2 && s.page == .Settings && !s.spots[1].on
+}

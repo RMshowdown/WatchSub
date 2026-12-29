@@ -1,0 +1,76 @@
+/// Pretend platforms for the tests. The answers are copied from the platforms' own documents
+/// (with example values where a document only gives the type), and one real refusal seen on 29 Dec 2026.
+namespace watchsub.fake
+
+/// https://developers.google.com/youtube/v3/docs/channels/list and .../docs/channels
+pub fn channel(count: str, hidden: bool) -> str {
+    """
+    {
+      "kind": "youtube#channelListResponse",
+      "etag": "etag",
+      "pageInfo": { "totalResults": 1, "resultsPerPage": 5 },
+      "items": [ {
+        "kind": "youtube#channel",
+        "etag": "etag",
+        "id": "UC_x5XG1OV2P6uZZ5FSM9Ttw",
+        "snippet": { "title": "Example channel", "description": "", "country": "US" },
+        "statistics": { "viewCount": "100", "commentCount": "0", "subscriberCount": "$count", "hiddenSubscriberCount": $hidden, "videoCount": "7" }
+      } ]
+    }
+    """
+}
+pub const NO_CHANNEL: str = r#"{ "kind": "youtube#channelListResponse", "etag": "etag", "pageInfo": { "totalResults": 0, "resultsPerPage": 5 } }"#
+/// The real answer to a request without a key.
+pub const NO_KEY: str = r#"{ "error": { "code": 403, "message": "Permission denied on the service.", "errors": [ { "message": "Permission denied on the service.", "domain": "global", "reason": "forbidden" } ], "status": "PERMISSION_DENIED", "details": [ { "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "ACCESS_DENIED", "domain": "googleapis.com", "metadata": { "service": "youtube.googleapis.com" } } ] } }"#
+/// https://developers.google.com/youtube/v3/docs/errors: quotaExceeded (403)
+pub const QUOTA: str = r#"{ "error": { "code": 403, "message": "The request can't be completed because you have exceeded your quota.", "errors": [ { "domain": "youtube.quota", "reason": "quotaExceeded" } ] } }"#
+pub const BAD_KEY: str = r#"{ "error": { "code": 400, "message": "API key not valid. Please pass a valid API key.", "errors": [ { "domain": "global", "reason": "badRequest" } ], "status": "INVALID_ARGUMENT", "details": [ { "@type": "type.googleapis.com/google.rpc.ErrorInfo", "reason": "API_KEY_INVALID", "domain": "googleapis.com" } ] } }"#
+
+/// https://developers.facebook.com/docs/graph-api/guides/error-handling/
+pub const META_ERROR: str = r#"{ "error": { "message": "Message describing the error", "type": "OAuthException", "code": 190, "error_subcode": 460, "error_user_title": "A title", "error_user_msg": "A message", "fbtrace_id": "EJplcsCHuLu" } }"#
+/// https://developers.facebook.com/docs/facebook-login/guides/access-tokens/get-long-lived
+pub const TRADE: str = r#"{ "access_token":"{long-lived-user-access-token}", "token_type": "bearer", "expires_in": 5183944 }"#
+pub const PAGES: str = r#"{ "data":[ { "access_token":"{long-lived-page-access-token}", "category":"Brand", "category_list":[ { "id":"1605186416478696", "name":"Brand" } ], "name":"Cute Kitten Page", "id":"1353269864728879", "tasks":[ "ANALYZE", "ADVERTISE", "MODERATE", "CREATE_CONTENT", "MANAGE" ] } ], "paging":{ "cursors":{ "before":"MTM1MzI2OTg2NDcyODg3OQZDZD", "after":"MTM1MzI2OTg2NDcyODg3OQZDZD" } } }"#
+pub const ALLOWED: str = r#"{ "data": [ { "permission": "pages_show_list", "status": "granted" }, { "permission": "pages_read_engagement", "status": "granted" } ] }"#
+pub const DECLINED: str = r#"{ "data": [ { "permission": "pages_show_list", "status": "granted" }, { "permission": "pages_read_engagement", "status": "declined" } ] }"#
+
+pub fn meta_error(code: u64) -> str { META_ERROR.replace("190", "$code") }
+
+/// Answers by `mode`. Any secret in an address, or a missing one in the header, is an error the tests notice.
+pub layer Platforms(move mode: str): watchsub.net.Net {
+    fn send(ask: watchsub.net.Ask) -> watchsub.net.Reply fails { watchsub.net.Error } {
+        if mode == "nonet" { fail .NoNet }
+        if mode == "huge" { fail .TooBig }
+        if ask.path.contains("SECRET") || ask.path.contains("token}") { return say(500, "secret in the address") }
+        if ask.host is .YouTube {
+            if ask.header != "X-Goog-Api-Key: SECRETkey" { return say(500, "no key") }
+            return match mode {
+                "hidden" => say(200, channel("0", true))
+                "nochannel" => say(200, NO_CHANNEL)
+                "nokey" => say(403, NO_KEY)
+                "quota" => say(403, QUOTA)
+                "badkey" => say(400, BAD_KEY)
+                "html" => say(200, "<html>Sign in to this Wi-Fi</html>")
+                "empty" => say(200, "{}")
+                "text" => say(200, channel("many", false))
+                "more" => say(200, channel("1250", false))
+                _ => say(200, channel("1230", false))
+            }
+        }
+        if ask.path == "/v27.0/oauth/access_token" {
+            if !ask.form.contains("client_secret=SECRETapp&fb_exchange_token=SECRETuser") { return say(500, "form") }
+            return if mode == "badsecret" { say(400, meta_error(1)) } else { say(200, TRADE) }
+        }
+        if ask.path == "/v27.0/me/permissions" { return say(200, if mode == "declined" { DECLINED } else { ALLOWED }) }
+        if ask.path.starts_with("/v27.0/me/accounts?") { return say(200, if mode == "nopage" { r#"{"data":[]}"# } else { PAGES }) }
+        if ask.header != "Authorization: Bearer {long-lived-page-access-token}" { return say(500, "no token") }
+        match mode {
+            "expired" => say(400, META_ERROR)
+            "limit" => say(403, meta_error(4))
+            "nofield" => say(200, r#"{"id":"1353269864728879"}"#)
+            _ => say(200, r#"{"followers_count":1234,"id":"1353269864728879"}"#)
+        }
+    }
+}
+
+priv fn say(status: u32, text: str) -> watchsub.net.Reply { watchsub.net.Reply { status, body: std.bytes.of_str(text) } }

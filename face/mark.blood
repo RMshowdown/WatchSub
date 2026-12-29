@@ -1,0 +1,93 @@
+/// The move for a round number. `s` is the place as it stands afterwards.
+namespace watchsub.face
+
+const FLY: i64 = 14
+const RUN: i64 = 58
+
+pub fn mark(s: Still, old: str, mark: str, m: watchsub.mascot.Mascot) -> Film {
+    let f = Film {}
+    let (x, leg) = eat(mut f, s, old, m, true)
+    while x > 0 {
+        x -= 1
+        leg += 1
+        f.add(part(s, m, Pose { x, open: true, step2: leg / 2 % 2 == 1 }, x + 6))
+    }
+    for _i in 0..5 { f.add(part(s, m, Pose { x: 0, open: false, step2: leg / 2 % 2 == 1 }, 0)) }
+
+    for y in [16i64, 12, 9, 6, 4, 2, 1] { let g = blank(); twice(mut g, m, 15, y, false); f.add(move g) }
+    for i in 0..11u64 {
+        let at: [i64; 4] = [15, 16, 15, 14]
+        let g = blank()
+        twice(mut g, m, at[i % 4], 1, false)
+        f.add(move g)
+    }
+
+    let signs = layout(mark, 0, 57)
+    let alone = blank()
+    write(mut alone, signs, WHITE)
+    let ends: Vec<Put> = []
+    for y in 0..16i64 { for i in 0..58i64 { if !unlit(alone, i, y) { ends.push(Put { c: y.to_u8(), x: i }) } } }
+    let inks: [u32; 3] = [ink(s.place), WHITE, m.case]
+    for step in 1..FLY + 1 {
+        let g = blank()
+        twice(mut g, m, 15, 1 + step * 2, true)
+        let u = step.to_f64() / FLY.to_f64()
+        for i in 0..std.num.max(90, ends.len()) {
+            let e = ends[i % ends.len()]
+            let side = if i % 2 == 1 { 10.0 } else { -10.0 }
+            let fan = (i % 7).to_f64() - 3.0
+            let gx = 29.0 + (e.x.to_f64() - 29.0) * u + 60.0 * u * (1.0 - u) * fan / 3.0
+            let gy = 8.0 + (e.c.to_f64() - 8.0) * u - side * u * (1.0 - u) * (1.0 + (i % 5).to_f64() / 3.0)
+            dot(mut g, near(gx), near(gy), inks[i % 3])
+        }
+        f.add(move g)
+    }
+
+    for t in 0..RUN {
+        let g = alone.clone()
+        let light = (if t < RUN / 2 { t } else { t - RUN / 2 }) * 2
+        for y in 0..16i64 { for i in light..std.num.min(light + 3, 58) { if !unlit(alone, i, y) { dot(mut g, i, y, m.case) } } }
+        let q = t / 4
+        for i in 0..58i64 {
+            if (i - q + 99) % 3 == 0 { dot(mut g, i, 0, inks[((i - q + 99) / 3 % 3).to_u64()]) }
+            if (i + q) % 3 == 0 { dot(mut g, i, 15, inks[((i + q) / 3 % 3).to_u64()]) }
+        }
+        f.add(move g)
+    }
+
+    f.jump = f.pictures.len()
+    let before = f.pictures[f.jump - 1].clone()
+    roll(mut f, before, still(s, m), true, 0, 57)
+    f
+}
+
+/// The place without its number, and with only the first `icon_cols` columns of its icon.
+fn part(s: Still, m: watchsub.mascot.Mascot, p: Pose, icon_cols: i64) -> Vec<u32> {
+    let g = bare(s)
+    for y in 0..16i64 { for i in icon_cols..12 { g[(y * 58 + i).to_u64()] = 0 } }
+    put_mascot(mut g, m, p)
+    g
+}
+
+/// The mascot's body at double size.
+fn twice(mut g: Vec<u32>, m: watchsub.mascot.Mascot, x: i64, y: i64, open: bool) {
+    let body = if open { m.open.view_of() } else { m.shut.view_of() }
+    if m.outline is .Some(line) {
+        for j in -1..24i64 {
+            for i in -1..29i64 {
+                if big(body, i, j) == 0 && (big(body, i, j - 1) != 0 || big(body, i, j + 1) != 0 || big(body, i - 1, j) != 0 || big(body, i + 1, j) != 0) {
+                    dot(mut g, x + i, y + j, line)
+                }
+            }
+        }
+    }
+    for j in 0..24i64 { for i in 0..28i64 { let k = big(body, i, j); if k != 0 { dot(mut g, x + i, y + j, m.colors[(k - 1).to_u64()]) } } }
+}
+
+fn big(body: [u8], i: i64, j: i64) -> u8 {
+    if i < 0 || j < 0 || i >= 28 || j >= 24 { 0 } else { body[(j / 2 * 14 + i / 2).to_u64()] }
+}
+
+fn ink(p: watchsub.place.Place) -> u32 { match p { .TikTok => 0x00f0ea, .YouTube => 0xff0a2b, .Facebook => 0x0a6cff } }
+
+fn near(v: f64) -> i64 { (v + 0.5).floor().to_i64() }

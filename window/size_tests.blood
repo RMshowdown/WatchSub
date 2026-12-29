@@ -1,0 +1,21 @@
+namespace watchsub.window
+
+test "the six windows of the design" {
+    let want: [(i64, i64); 6] = [(183, 58), (243, 76), (303, 94), (363, 113), (483, 149), (604, 186)]
+    for i in 0..6u64 {
+        assert case_w(STEPS[i]) == want[i].0 && case_h(STEPS[i]) == want[i].1
+        assert nearest(want[i].0) == i
+    }
+    assert nearest(-400) == 0 && nearest(5_000) == 5 && nearest(270) == 1 && nearest(280) == 2
+}
+
+test "the panel stays on the screen and the face stays where it is" {
+    let s = Area { left: 0.0, top: 0.0, right: 1920.0, bottom: 1040.0 }
+    // In the middle: half to each side, downwards.
+    assert spread(800.0, 300.0, 303.0, 94.0, 58.0, 400.0, s) == Spread { left: 29.0, up: false }
+    // In the corners.
+    assert spread(1600.0, 930.0, 303.0, 94.0, 58.0, 400.0, s) == Spread { left: 41.0, up: true }
+    assert spread(0.0, 0.0, 303.0, 94.0, 58.0, 400.0, s) == Spread { left: 0.0, up: false }
+    assert spread(1617.0, 0.0, 303.0, 94.0, 58.0, 400.0, s) == Spread { left: 58.0, up: false }
+    assert spread(500.0, 500.0, 604.0, 186.0, 0.0, 400.0, s) == Spread { left: 0.0, up: true }
+}

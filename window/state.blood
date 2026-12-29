@@ -1,0 +1,446 @@
+/// What the window knows, and what every press and every piece of news changes. No drawing here, and no calls to Windows.
+namespace watchsub.window
+
+@derive(Copy, Eq, Show) pub enum Page { Shut, Settings, Connect { place: watchsub.place.Place } }
+/// How far connecting has come.
+@derive(Copy, Eq, Show) pub enum Step { Empty, Checking, Bad { why: watchsub.place.Why }, Pick, Done }
+/// Secrets are only pasted, never shown.
+@derive(Copy, Eq, Show) pub enum Held { Key, Secret, Token }
+@derive(Copy, Eq, Show) pub enum Typed { Channel, AppId, Count }
+
+/// What was put into the fields. No `Show` on purpose: it holds secrets.
+pub struct Form {
+    channel: str = ""
+    app_id: str = ""
+    count: str = ""
+    key: str = ""
+    secret: str = ""
+    token: str = ""
+}
+
+/// One place as the window sees it.
+pub struct Spot {
+    on: bool = false
+    name: str = ""
+    known: bool = false
+    count: u64 = 0      // the last number read
+    shown: u64 = 0      // the number on the face; moves to `count` when there is time to show it
+    at: i64 = 0
+    missed: u64 = 0     // reads that went wrong since the last good one
+    top: u64 = 0
+}
+
+/// Times ending in `_at` are on the running clock, in ns; 0 means never.
+pub struct S {
+    mascot: watchsub.mascot.Mascot
+    spots: Vec<Spot>                        // in the order of `face.PLACES`
+    at: u64 = 0                             // the place on the face
+    page: Page = .Shut
+    step: Step = .Empty
+    form: Form = Form {}
+    pages: Vec<watchsub.desk.PageChoice> = []
+    waiting: Option<watchsub.place.Place> = .None
+    sure: bool = false                      // "disconnect" was pressed once
+    unsaved: bool = false
+    auto_start: bool = false
+    every: i64 = 900
+    day: i64 = 0
+
+    film: Option<watchsub.face.Film> = .None
+    shot: u64 = 0
+    film_at: u64 = 0
+    full: bool = false
+    full_at: u64 = 0
+    turn_at: u64 = 0
+    dash: u64 = 0
+    dash_at: u64 = 0
+
+    /// The closed window's corner, in points, and its size step.
+    x: f32 = 0.0
+    y: f32 = 0.0
+    size: u64 = FIRST
+    spread: Spread = Spread {}
+    screen: Area = Area {}
+    k: f32 = 1.0                            // screen pixels per point
+
+    now: u64 = 0
+    wall: i64 = 0
+    today: i64 = 0
+    calm: bool = false
+    locked: bool = false
+    marks: bool = true
+    sample: bool = false
+    pace: u64 = 1                           // tests run faster
+
+    /// For the loop: orders to the engine, a page to open, a field to paste into.
+    orders: Vec<watchsub.desk.Order> = []
+    link: Option<Link> = .None
+    paste: Option<Held> = .None
+}
+
+const MS: u64 = 1_000_000
+const TURN_MS: u64 = 7_000
+const FULL_MS: u64 = 3_000
+const DASH_MS: u64 = 200
+/// The dashes stop moving after 15 seconds.
+const DASHES: u64 = 75
+const LOCKED_MS: u64 = 60_000
+
+pub fn index(p: watchsub.place.Place) -> u64 { match p { .TikTok => 0, .YouTube => 1, .Facebook => 2 } }
+
+pub fn S.from_file(move mascot: watchsub.mascot.Mascot, f: watchsub.keep.State) -> S {
+    let spots: Vec<Spot> = []
+    for p in watchsub.face.PLACES {
+        let l = watchsub.keep.last(f, p)
+        spots.push(Spot { on: l.on, name: l.name.clone(), known: l.known && !l.hidden, count: l.count, shown: l.count, at: l.at, top: l.top })
+    }
+    let s = S { mascot, spots, every: f.every, day: f.day, size: f.look.step, x: f.look.x.to_f32(), y: f.look.y.to_f32() }
+    if s.any() { if !s.spots[0].on { s.at = s.next_place() } } else { s.page = .Settings }
+    s
+}
+
+pub fn S.any(s: S) -> bool { s.spots[0].on || s.spots[1].on || s.spots[2].on }
+pub fn S.p(s: S) -> i64 { STEPS[s.size] }
+fn S.after(s: S, ms: u64) -> u64 { s.now + ms * MS / s.pace }
+
+fn S.on_page(s: S, p: watchsub.place.Place) -> bool { if s.page is .Connect { place } { place == p } else { false } }
+
+fn S.next_place(s: S) -> u64 {
+    for i in 1..3u64 { if s.spots[(s.at + i) % 3].on { return (s.at + i) % 3 } }
+    s.at
+}
+fn S.several(s: S) -> bool { s.next_place() != s.at }
+
+/// What a place shows at rest, with `n` as its number.
+fn S.still(s: S, i: u64, n: u64) -> watchsub.face.Still {
+    let spot = s.spots[i]
+    let full_up = s.day != 0 && s.day == s.today
+    let place = watchsub.face.PLACES[i]
+    if !spot.on || !spot.known { return watchsub.face.Still { place, text: "---", grey: true, sits: full_up, hat: full_up } }
+    let old = place != .TikTok && watchsub.clock.old(spot.at, spot.missed, s.wall)
+    watchsub.face.Still { place, text: watchsub.short.short(n), grey: old, sits: old || full_up, hat: full_up }
+}
+
+fn S.resting(s: S) -> Vec<u32> {
+    if s.any() { watchsub.face.still(s.still(s.at, s.spots[s.at].shown), s.mascot) } else { watchsub.face.nothing(s.mascot) }
+}
+
+/// The picture to draw now.
+pub fn S.picture(s: S) -> Vec<u32> {
+    if s.page is .Connect { place } {
+        if s.step is .Checking && !s.calm { return watchsub.face.checking(place, s.mascot, s.dash) }
+        let i = index(place)
+        return watchsub.face.still(s.still(i, s.spots[i].count), s.mascot)
+    }
+    if s.film is .Some(f) { return f.pictures[s.shot].clone() }
+    if s.full { if s.full_picture() is .Some(g) { return g } }
+    s.resting()
+}
+
+fn S.full_picture(s: S) -> Option<Vec<u32>> { watchsub.face.full(watchsub.face.PLACES[s.at], s.spots[s.at].shown) }
+
+// The moves.
+
+fn S.play(mut s: S, move f: watchsub.face.Film) {
+    s.turn_at = 0
+    if s.calm { s.rest(); return }
+    s.film = .Some(move f)
+    s.shot = 0
+    s.film_at = s.after(watchsub.face.STEP_MS * s.steps())
+}
+
+fn S.steps(s: S) -> u64 { if s.film is .Some(f) { f.steps[s.shot] } else { 1 } }
+
+/// The next picture of a film. Times are counted from the last due time, so a film keeps its length.
+pub fn S.next_shot(mut s: S) {
+    let .Some(f) = s.film else { return }
+    if s.shot + 1 >= f.pictures.len() { s.film = .None; s.film_at = 0; s.rest(); return }
+    s.shot += 1
+    let due = s.film_at + watchsub.face.STEP_MS * MS * s.steps() / s.pace
+    s.film_at = std.num.max(due, s.now)
+}
+
+/// Nothing moves any more: is there something waiting to be shown?
+fn S.rest(mut s: S) {
+    if s.full { s.full_at = s.after(FULL_MS); return }
+    s.settle()
+}
+
+/// Shows the next changed number, or plans the next turn. Called whenever something may have become free.
+pub fn S.settle(mut s: S) {
+    if s.film is .Some(_) || s.page != .Shut || s.full { return }
+    for i in 0..3u64 {
+        let at = (s.at + i) % 3
+        let spot = s.spots[at]
+        if !spot.on || !spot.known || spot.shown == spot.count { continue }
+        if s.locked { s.turn_at = s.after(LOCKED_MS); return }
+        if at != s.at { s.turn_to(at, false) } else { s.show_change() }
+        return
+    }
+    s.turn_at = if s.several() { s.after(TURN_MS) } else { 0 }
+}
+
+fn S.turn_to(mut s: S, to: u64, all: bool) {
+    let from = s.picture()
+    s.full = false
+    s.at = to
+    s.play(watchsub.face.turn(from, s.resting(), s.mascot, all))
+}
+
+fn S.show_change(mut s: S) {
+    let i = s.at
+    let old = s.spots[i].shown
+    let new = s.spots[i].count
+    let before = s.resting()
+    let mark = if s.marks { watchsub.marks.passed(old, new, s.spots[i].top) } else { 0 }
+    s.spots[i].shown = new
+    let was = watchsub.short.short(old)
+    if mark > 0 {
+        s.spots[i].top = mark
+        s.day = s.today
+        s.orders.push(.Mark { place: watchsub.face.PLACES[i], top: mark, day: s.day })
+        s.play(watchsub.face.mark(s.still(i, new), was, watchsub.short.short(mark), s.mascot))
+    } else if new < old || s.day == s.today {
+        s.play(watchsub.face.count(before, s.resting(), s.mascot, new > old))
+    } else {
+        s.play(watchsub.face.rise(s.still(i, new), was, new - old, s.mascot))
+    }
+}
+
+/// The time for a turn has come.
+pub fn S.turn(mut s: S) {
+    s.turn_at = 0
+    if s.locked { s.turn_at = s.after(LOCKED_MS); return }
+    if s.film is .Some(_) || s.page != .Shut || s.full { return }
+    s.settle()
+    if s.film is .None && s.several() { s.turn_to(s.next_place(), false) }
+}
+
+/// The full number goes back to the short one.
+pub fn S.full_done(mut s: S) {
+    s.full_at = 0
+    if s.full && s.film is .None { s.turn_to(s.at, true) }
+}
+
+// Presses on the face. `col` is the column of dots.
+
+pub fn S.press(mut s: S, col: i64) {
+    if s.page is .Shut && !s.any() && col < 41 {
+        s.open(.Connect { place: watchsub.face.PLACES[if col < 14 { 0u64 } else if col < 28 { 1u64 } else { 2u64 }] })
+        return
+    }
+    if !s.full && col >= 42 { s.menu(); return }
+    if s.page != .Shut || !s.any() { return }
+    if s.film is .Some(f) {
+        // Only a long film can be cut short.
+        if f.jump > 0 && s.shot < f.jump { s.shot = f.jump; s.film_at = s.after(watchsub.face.STEP_MS) }
+        return
+    }
+    if s.full {
+        s.full_at = 0
+        s.turn_to(s.next_place(), true)
+        return
+    }
+    if col >= 12 && s.spots[s.at].known && s.spots[s.at].shown > 9_999 {
+        if s.full_picture() is .Some(all) {
+            let from = s.resting()
+            s.full = true
+            s.full_at = 0
+            s.play(watchsub.face.turn(from, all, s.mascot, true))
+            return
+        }
+    }
+    if s.several() { s.turn_to(s.next_place(), false) } else { s.play(watchsub.face.snap(s.still(s.at, s.spots[s.at].shown), s.mascot)) }
+}
+
+// The panel.
+
+pub fn S.menu(mut s: S) { if s.page is .Shut { s.open(.Settings) } else { s.close() } }
+
+pub fn S.open(mut s: S, page: Page) {
+    if s.page is .Shut { s.place_panel() }
+    s.clear_form()
+    s.page = page
+    s.turn_at = 0
+    s.full = false
+    s.full_at = 0
+    if page is .Connect { place } {
+        s.film = .None
+        s.film_at = 0
+        s.step = if s.waiting == .Some(place) { .Checking } else if s.spots[index(place)].on { .Done } else { .Empty }
+        if s.step is .Checking { s.start_dashes() }
+    } else if s.film is .None { s.film_at = 0 }
+}
+
+pub fn S.close(mut s: S) {
+    s.clear_form()
+    s.page = .Shut
+    s.settle()
+}
+
+/// Esc: one page back, then shut.
+pub fn S.back(mut s: S) { if s.page is .Connect { .. } { s.open(.Settings) } else { s.close() } }
+
+fn S.start_dashes(mut s: S) { s.dash = 0; s.dash_at = s.after(DASH_MS) }
+
+pub fn S.next_dash(mut s: S) {
+    s.dash += 1
+    s.dash_at = if s.step is .Checking && s.page is .Connect { .. } && s.dash < DASHES && !s.calm { s.after(DASH_MS) } else { 0 }
+}
+
+/// Overwrites everything that was typed or pasted.
+pub fn S.clear_form(mut s: S) {
+    watchsub.win.wipe(mut s.form.key)
+    watchsub.win.wipe(mut s.form.secret)
+    watchsub.win.wipe(mut s.form.token)
+    s.form = Form {}
+    s.sure = false
+    s.unsaved = false
+}
+
+/// Puts what was in the clipboard into a field; anything that cannot be a key is left out.
+pub fn S.pasted(mut s: S, h: Held, move text: str) {
+    if watchsub.place.clean(text) is .Some(good) {
+        match h { .Key => s.form.key = good, .Secret => s.form.secret = good, .Token => s.form.token = good }
+        if s.step is .Bad { .. } { s.step = .Empty }
+    }
+    watchsub.win.wipe(mut text)
+}
+
+/// The field Ctrl+V fills: the first empty one.
+pub fn S.empty_field(s: S) -> Option<Held> {
+    let .Connect { place } = s.page else { return .None }
+    if s.step is .Checking || s.step is .Done || s.step is .Pick { return .None }
+    match place {
+        .YouTube => .Some(.Key)
+        .Facebook => .Some(if s.form.secret.is_empty() { .Secret } else { .Token })
+        .TikTok => .None
+    }
+}
+
+/// True if every field is filled, so the button does something.
+pub fn S.ready(s: S) -> bool {
+    let .Connect { place } = s.page else { return false }
+    match place {
+        .TikTok => !s.form.count.trim().is_empty()
+        .YouTube => !s.form.key.is_empty() && watchsub.youtube.filter(s.form.channel) is .Some(_)
+        .Facebook => !s.form.app_id.trim().is_empty() && !s.form.secret.is_empty() && !s.form.token.is_empty()
+    }
+}
+
+pub fn S.go(mut s: S) {
+    let .Connect { place } = s.page else { return }
+    if !s.ready() || s.step is .Checking || s.step is .Done || s.step is .Pick { return }
+    match place {
+        .TikTok => {
+            if watchsub.place.typed_number(s.form.count) is .None { s.step = .Bad { why: .Strange }; return }
+            s.orders.push(.TikTok { typed: s.form.count.clone() })
+        }
+        .YouTube => s.orders.push(.YouTube { channel: s.form.channel.clone(), key: s.form.key.clone() })
+        .Facebook => s.orders.push(.Facebook { app_id: s.form.app_id.clone(), app_secret: s.form.secret.clone(), user_token: s.form.token.clone() })
+    }
+    s.check(place)
+}
+
+fn S.check(mut s: S, place: watchsub.place.Place) {
+    s.unsaved = false
+    s.waiting = .Some(place)
+    s.step = .Checking
+    s.start_dashes()
+}
+
+pub fn S.pick(mut s: S, i: u64) {
+    if i >= s.pages.len() || !(s.step is .Pick) { return }
+    s.orders.push(.PickPage { id: s.pages[i].id.clone() })
+    s.check(.Facebook)
+}
+
+/// TikTok: the number is changed by hand.
+pub fn S.edit(mut s: S) {
+    s.step = .Empty
+    s.form.count = "${s.spots[0].count}"
+}
+
+/// Needs two presses.
+pub fn S.forget(mut s: S) {
+    let .Connect { place } = s.page else { return }
+    if s.sure { s.orders.push(.Forget { place }); s.sure = false } else { s.sure = true }
+}
+
+pub fn S.set_every(mut s: S, seconds: i64) {
+    if s.every == seconds { return }
+    s.every = seconds
+    s.orders.push(.Every { seconds })
+}
+
+// News from the engine.
+
+pub fn S.hear(mut s: S, n: watchsub.desk.News) {
+    match n {
+        .Connected { place, name } => {
+            s.spots[index(place)] = Spot { on: true, name: name.clone() }
+            s.connected(place)
+        }
+        .Count { place, answer, at } => {
+            let i = index(place)
+            if !s.spots[i].on { return }
+            match answer {
+                .Number { n } => {
+                    if !s.spots[i].known { s.spots[i].shown = n; s.spots[i].top = watchsub.marks.reached(n) }
+                    s.spots[i].known = true
+                    s.spots[i].count = n
+                    s.spots[i].at = at
+                    s.spots[i].missed = 0
+                }
+                .Hidden => { s.spots[i].known = false; s.spots[i].missed = 0 }
+                .Failed { .. } => s.spots[i].missed += 1
+            }
+            if place == .TikTok && s.waiting == .Some(place) { s.connected(place) }
+        }
+        .Refused { place, why } => if s.waiting == .Some(place) {
+            s.waiting = .None
+            if s.on_page(place) { s.refused(place, why) }
+        }
+        .Pages { list } => {
+            s.waiting = .None
+            if s.on_page(.Facebook) {
+                s.clear_form()
+                s.pages = []
+                for p in list { s.pages.push(watchsub.desk.PageChoice { id: p.id.clone(), name: p.name.clone() }) }
+                s.step = .Pick
+            }
+        }
+        .Forgotten { place } => {
+            let i = index(place)
+            s.spots[i] = Spot {}
+            if s.at == i { s.film = .None; s.film_at = 0; s.at = s.next_place() }
+            if s.on_page(place) { s.open(.Settings) }
+        }
+        .NotSaved => {
+            s.unsaved = true
+            if s.waiting is .Some(_) { s.waiting = .None; if s.step is .Checking { s.step = .Empty } }
+        }
+        .Rise { .. } => {}
+    }
+    s.settle()
+}
+
+fn S.connected(mut s: S, place: watchsub.place.Place) {
+    if s.waiting == .Some(place) { s.waiting = .None }
+    if s.on_page(place) {
+        s.clear_form()
+        s.pages = []
+        s.step = .Done
+        s.at = index(place)
+    } else if !s.spots[s.at].on { s.at = index(place) }
+}
+
+/// Only what is wrong has to be pasted again; the rest stays in its field.
+fn S.refused(mut s: S, place: watchsub.place.Place, why: watchsub.place.Why) {
+    s.step = .Bad { why }
+    if why is .WrongKey {
+        watchsub.win.wipe(mut s.form.key)
+        watchsub.win.wipe(mut s.form.secret)
+    }
+    if why is .Expired || place == .Facebook && (why is .NotFound || why is .NotAllowed) { watchsub.win.wipe(mut s.form.token) }
+}

@@ -1,0 +1,113 @@
+/// One picture of 58 x 16 dots. Everything the face shows is drawn into such a grid first.
+/// A dot is 0 when unlit, else its colour 0xRRGGBB with the top byte set, so black can be lit too.
+namespace watchsub.face
+
+pub const COLS: u64 = 58
+pub const ROWS: u64 = 16
+const COLS_I: i64 = 58
+const ROWS_I: i64 = 16
+
+pub const WHITE: u32 = 0xffffff
+pub const GREY: u32 = 0x8b939d
+pub const GREEN: u32 = 0x1fe05f
+pub const DIM: u32 = 0x3a4048
+/// The first column of the number.
+pub const LEFT: i64 = 12
+
+pub fn blank() -> Vec<u32> { Vec.filled<u32>(COLS * ROWS, 0u32) }
+
+pub fn dot(mut g: Vec<u32>, x: i64, y: i64, rgb: u32) {
+    if x >= 0 && x < COLS_I && y >= 0 && y < ROWS_I { g[(y * COLS_I + x).to_u64()] = rgb | 0xff00_0000 }
+}
+
+pub fn unlit(g: Vec<u32>, x: i64, y: i64) -> bool { g[(y * COLS_I + x).to_u64()] == 0 }
+
+/// A sign and where its left edge stands.
+@derive(Copy, Eq, Show) pub struct Put { c: u8, x: i64 }
+
+fn width(t: str, gap: i64) -> i64 {
+    let w: i64 = 0
+    for i in 0..t.len() { w += wide(t.byte(i)).to_i64() + gap }
+    w - gap
+}
+
+/// Places a text in the middle of the columns `left` to `right`, with two dots between the signs if there is room.
+pub fn layout(t: str, left: i64, right: i64, loose: i64 = 28) -> Vec<Put> {
+    let gap: i64 = if width(t, 2) <= loose { 2 } else { 1 }
+    let spare = right - left + 1 - width(t, gap)
+    let x = left + (spare - (if spare < 0 { 1i64 } else { 0i64 })) / 2
+    let out: Vec<Put> = []
+    for i in 0..t.len() {
+        let c = t.byte(i)
+        out.push(Put { c, x })
+        x += wide(c).to_i64() + gap
+    }
+    out
+}
+
+pub fn write(mut g: Vec<u32>, signs: Vec<Put>, rgb: u32) {
+    for s in signs { write_one(mut g, s, rgb) }
+}
+
+pub fn write_one(mut g: Vec<u32>, s: Put, rgb: u32) {
+    let rows = sign(s.c)
+    let w = wide(s.c)
+    for i in 0..rows.len() {
+        if rows.byte(i) == '#' { dot(mut g, s.x + (i % w).to_i64(), 3 + (i / w).to_i64(), rgb) }
+    }
+}
+
+pub fn put_icon(mut g: Vec<u32>, p: watchsub.place.Place, x: i64) {
+    let rows = icon(p)
+    for i in 0..rows.len() {
+        if rows.byte(i) != '.' { dot(mut g, x + (i % ICON_WIDE).to_i64(), 3 + (i / ICON_WIDE).to_i64(), icon_ink(rows.byte(i))) }
+    }
+}
+
+/// The mascot's resting column. One with an outline stands a column further in, so its line never touches the case.
+pub fn home(m: watchsub.mascot.Mascot) -> i64 { if m.outline is .None { 43 } else { 42 } }
+/// The last column of the number.
+pub fn last(m: watchsub.mascot.Mascot) -> i64 { home(m) - 2 }
+
+/// How the mascot stands.
+@derive(Copy) pub struct Pose { x: i64, open: bool, step2: bool = false, mirrored: bool = false, down: i64 = 0 }
+
+pub fn put_mascot(mut g: Vec<u32>, m: watchsub.mascot.Mascot, p: Pose) {
+    let body = if p.open { m.open.view_of() } else { m.shut.view_of() }
+    let legs = if p.step2 { m.step2.view_of() } else { m.step1.view_of() }
+    let w = watchsub.mascot.WIDE.to_i64()
+    let tall = watchsub.mascot.BODY.to_i64()
+    if m.outline is .Some(line) {
+        for j in -1..tall {
+            for i in -1..w + 1 {
+                if inside(body, i, j, p.mirrored) { continue }
+                let near = inside(body, i, j - 1, p.mirrored) || inside(body, i, j + 1, p.mirrored)
+                    || inside(body, i - 1, j, p.mirrored) || inside(body, i + 1, j, p.mirrored)
+                if near && p.x + i >= LEFT { dot(mut g, p.x + i, 1 + p.down + j, line) }
+            }
+        }
+    }
+    for j in 0..tall + watchsub.mascot.LEGS.to_i64() {
+        for i in 0..w {
+            let from = if p.mirrored { w - 1 - i } else { i }
+            let k = if j < tall { body[(j * w + from).to_u64()] } else { legs[((j - tall) * w + from).to_u64()] }
+            if k != 0 { dot(mut g, p.x + i, 1 + p.down + j, m.colors[(k - 1).to_u64()]) }
+        }
+    }
+}
+
+/// True between the first and the last dot of a body row, so an open mouth has no line inside it.
+fn inside(body: [u8], i: i64, j: i64, mirrored: bool) -> bool {
+    let w = watchsub.mascot.WIDE.to_i64()
+    if j < 0 || j >= watchsub.mascot.BODY.to_i64() || i < 0 || i >= w { return false }
+    let at = if mirrored { w - 1 - i } else { i }
+    let before = false
+    let after = false
+    for k in 0..w {
+        if body[(j * w + k).to_u64()] != 0 {
+            if k <= at { before = true }
+            if k >= at { after = true }
+        }
+    }
+    before && after
+}

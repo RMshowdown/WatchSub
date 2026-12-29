@@ -1,0 +1,178 @@
+/// The window's life: opens it, passes presses and news to the state, carries out what the state asks for.
+/// At rest nothing runs here: the loop sleeps until Windows, a due time or the engine wakes it.
+namespace watchsub.window
+
+pub struct Options {
+    sample: bool = false
+    empty: bool = false     // sample mode with nothing connected
+    marks: bool = true
+    pace: u64 = 1
+    log: bool = false       // tells how many pictures were drawn
+}
+
+/// Where a drag began.
+struct Grip { mouse: Point = Point {}, x: f32 = 0.0, y: f32 = 0.0, wide: i64 = 0 }
+
+fn refresh(mut s: S) needs { Win, std.sys.Clock } {
+    s.now = std.sys.Clock.now()
+    s.wall = watchsub.win.now()
+    s.today = today()
+    s.calm = calm()
+    s.locked = locked()
+    let p = s.p()
+    if screen(s.x + case_w(p).to_f32() / 2.0, s.y + case_h(p).to_f32() / 2.0, s.k, NEAREST) is .Some(a) { s.screen = a }
+}
+
+/// Puts the window in the corner of the main screen at the first start, or if its own screen is gone.
+fn into_view(mut s: S, placed: bool) needs { Win } {
+    let p = s.p()
+    let w = case_w(p).to_f32() / s.k
+    let h = case_h(p).to_f32() / s.k
+    if placed && screen(s.x + w / 2.0, s.y + h / 2.0, s.k) is .Some(_) { return }
+    if screen(0.0, 0.0, s.k, PRIMARY) is .Some(a) { s.x = (a.right - w - 16.0).floor(); s.y = (a.bottom - h - 16.0).floor() }
+}
+
+fn S.keep_place(mut s: S) {
+    s.orders.push(.Look { look: watchsub.keep.Look { placed: true, x: s.x.round().to_i64(), y: s.y.round().to_i64(), step: s.size } })
+}
+
+fn on(mut s: S, mut g: Grip, key: str, move m: Msg, mut c: ui.Cmds<Msg>) needs { Win, std.sys.Clock, watchsub.autostart.Reg } {
+    if m is .Shot { s.now = std.sys.Clock.now(); s.next_shot(); return }
+    refresh(mut s)
+    match move m {
+        .Shot => {}
+        .Turn => s.turn()
+        .FullDone => s.full_done()
+        .Dash => s.next_dash()
+        .Case { d, x, y } => match d {
+            .Start => { let p = Point {}; Win.cursor(mut p); g = Grip { mouse: p, x: s.x, y: s.y } }
+            .Move => {
+                // The mouse on the screen, not in the window: the window itself is moving.
+                let p = Point {}
+                Win.cursor(mut p)
+                s.x = g.x + (p.x - g.mouse.x).to_f32() / s.k
+                s.y = g.y + (p.y - g.mouse.y).to_f32() / s.k
+            }
+            _ => if (s.x - g.x).abs() + (s.y - g.y).abs() < 4.0 / s.k {
+                s.x = g.x
+                s.y = g.y
+                if d is .End { if s.column(x, y) is .Some(col) { s.press(col) } }
+            } else { s.keep_place() }
+        }
+        .Corner { d } => {
+            let p = Point {}
+            Win.cursor(mut p)
+            match d {
+                .Start => g = Grip { mouse: p, wide: case_w(s.p()) }
+                .Move => s.size = nearest(g.wide + (p.x - g.mouse.x).to_i64())
+                _ => s.keep_place()
+            }
+        }
+        .Menu => s.menu()
+        .Back => s.back()
+        .Shut => s.close()
+        .Quit => c.quit()
+        .Open { place } => s.open(.Connect { place })
+        .Auto => {
+            watchsub.autostart.set(!s.auto_start, key) catch { watchsub.autostart.Error.Refused => () }
+            s.auto_start = watchsub.autostart.is_on(key)
+        }
+        .Every { seconds } => s.set_every(seconds)
+        .Size { i } => { s.set_size(i); s.keep_place() }
+        .Follow { link } => s.link = .Some(link)
+        .Paste { held } => s.paste = .Some(held)
+        .PasteNext => s.paste = s.empty_field()
+        .Type { typed, text } => {
+            match typed { .Channel => s.form.channel = move text, .AppId => s.form.app_id = move text, .Count => s.form.count = move text }
+            if s.step is .Bad { .. } { s.step = .Empty }
+        }
+        .Go => s.go()
+        .Edit => s.edit()
+        .Forget => s.forget()
+        .Pick { i } => s.pick(i)
+        .Play { key: k } => s.play_key(k)
+    }
+}
+
+pub fn shell(s: S, name: str, mut sh: ui.app.Shell<ui.app.Main, Msg>) {
+    sh.window_with(ui.app.MAIN, name, ui.app.WindowSpec { kind: .FloatingPanel { size: s.window_size(), origin: .Some(s.window_corner()) } })
+    sh.on_close(.Quit)
+    if s.film_at != 0 { sh.at("film", s.film_at, .Shot) }
+    if s.turn_at != 0 { sh.at("turn", s.turn_at, .Turn) }
+    if s.full_at != 0 { sh.at("full", s.full_at, .FullDone) }
+    if s.dash_at != 0 { sh.at("dash", s.dash_at, .Dash) }
+}
+
+/// Runs until the person quits. Gives the program's exit code.
+pub fn run(o: Options) -> u8
+    needs { std.sys.Host, std.sys.Threads, watchsub.net.Net, watchsub.secret.Crypt, watchsub.engine.Wait, watchsub.autostart.Reg, ui.WindowHost, Win }
+{
+    let name = if o.sample { "WatchSub sample" } else { "WatchSub" }
+    let _held = Win.mutex(0, 0, watchsub.win.wide("Local\\$name"))
+    if Win.last_error() == 183 { show_first(name); return 0 }
+    let .Some(dir) = watchsub.keep.folder() else { return 1 }
+    if o.sample { dir = std.path.join(dir, if o.empty { "sample-empty" } else { "sample" }) }
+    let state = watchsub.keep.load(dir)
+    if o.sample && !o.empty && state == (watchsub.keep.State {}) { state = sample_state(watchsub.win.now()) }
+    let key = if o.sample { SAMPLE_KEY } else { watchsub.autostart.RUN }
+    let placed = state.look.placed
+    let s = S.from_file(watchsub.mascot.load(dir), state)
+    s.sample = o.sample
+    s.marks = o.marks
+    s.pace = o.pace
+    s.auto_start = watchsub.autostart.is_on(key)
+    into_view(mut s, placed)
+    refresh(mut s)
+    if s.page != .Shut { s.place_panel() }
+    s.settle()
+
+    let e = watchsub.engine.Engine.start(move dir, move state) catch { watchsub.engine.Error.NoThread => return 1 }
+    let r = ui.app.Runner.open<ui.app.Main, Msg>()
+    r.font(FACE, FONT, 0)
+    r.font(BOLD, FONT, 3)
+    let g = Grip {}
+    let draws: u64 = 0
+    let told: u64 = 0
+    let was: Page = .Shut
+    let before: u64 = 0
+    while r.next(mut s, { s, mut sh => shell(s, name, mut sh) }, { _, s, mut v => draws += 1; draw(s, mut v) }, { mut s, move m, mut c => on(mut s, mut g, key, move m, mut c) }) {
+        let again = false
+        if r.window(ui.app.MAIN) is .Some(w) {
+            if w.scale > 0.0 && w.scale != s.k { s.k = w.scale; into_view(mut s, placed); refresh(mut s); if s.page != .Shut { s.place_panel() }; again = true }
+        }
+        if s.paste is .Some(h) {
+            s.paste = .None
+            let text = ""
+            r.with_window(ui.app.MAIN) { mut w => text = w.clipboard_read() ?? "" }
+            s.pasted(h, move text)
+            again = true
+        }
+        if s.link is .Some(l) { s.link = .None; browse(l) }
+        let heard = false
+        while e.news() is .Some(n) {
+            if !heard { refresh(mut s) }
+            heard = true
+            s.hear(n)
+        }
+        for order in move std.mem.take(mut s.orders) { e.order(move order) }
+
+        // A panel like this never takes the keyboard by itself: ask for it when the settings open and with every
+        // press while they are open; give it back at the end.
+        if s.page != .Shut && (was is .Shut || Win.button(1) < 0) {
+            let own = Win.find(0, watchsub.win.wide(name))
+            let front = Win.front()
+            if own != front { before = front; let _ = Win.to_front(own) }
+        }
+        if s.page is .Shut && was != .Shut && before != 0 {
+            if Win.find(0, watchsub.win.wide(name)) == Win.front() { let _ = Win.to_front(before) }
+            before = 0
+        }
+        was = s.page
+        if heard || again { r.invalidate(ui.app.MAIN); r.wake_now() }
+        if o.log && draws != told { told = draws; std.sys.Stdio.eprintln("draws=$draws at=${s.at} shown=${s.spots[s.at].shown} page=${s.page} step=${s.step} size=${s.size} x=${s.x} y=${s.y}") }
+    }
+    s.clear_form()
+    r.close()
+    e.stop()
+    0
+}

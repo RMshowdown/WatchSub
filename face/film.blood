@@ -1,0 +1,110 @@
+/// The moves of the face, as pictures drawn beforehand: the window only shows one after the other.
+namespace watchsub.face
+
+/// One step of time, in ms. A picture stays for a whole number of steps.
+pub const STEP_MS: u64 = 50
+
+pub struct Film {
+    pictures: Vec<Vec<u32>> = []
+    steps: Vec<u64> = []
+    /// Where a press during the film jumps to; 0 if presses are ignored.
+    jump: u64 = 0
+}
+
+fn Film.add(mut f: Film, move g: Vec<u32>, steps: u64 = 1) { f.pictures.push(move g); f.steps.push(steps) }
+
+const EASE: [i64; 6] = [2, 5, 9, 12, 14, 16]
+
+/// Rolls from one picture to the next. Only the columns `left` to `right` move; the others are the new picture at once.
+pub fn roll(mut f: Film, from: Vec<u32>, to: Vec<u32>, up: bool, left: i64, right: i64) {
+    for k in EASE {
+        let g = to.clone()
+        for y in 0..ROWS.to_i64() {
+            let s = if up { y + k } else { y - k }
+            for x in left..right + 1 {
+                let at = (y * COLS.to_i64() + x).to_u64()
+                g[at] = if s < 0 { to[((s + 16) * 58 + x).to_u64()] } else if s < 16 { from[(s * 58 + x).to_u64()] } else { to[((s - 16) * 58 + x).to_u64()] }
+            }
+        }
+        f.add(move g)
+    }
+}
+
+/// To another place: the mascot stands still, unless the whole picture changes (`all`).
+pub fn turn(from: Vec<u32>, to: Vec<u32>, m: watchsub.mascot.Mascot, all: bool) -> Film {
+    let f = Film {}
+    roll(mut f, from, to, true, 0, if all { 57 } else { last(m) })
+    f
+}
+
+/// Only the number rolls; the icon stands still.
+pub fn count(from: Vec<u32>, to: Vec<u32>, m: watchsub.mascot.Mascot, up: bool) -> Film {
+    let f = Film {}
+    roll(mut f, from, to, up, LEFT, last(m))
+    f
+}
+
+/// A quick snap of the mouth.
+pub fn snap(s: Still, m: watchsub.mascot.Mascot) -> Film {
+    let f = Film {}
+    for other in [true, true, false, true, true] {
+        let g = bare(s)
+        write(mut g, layout(s.text, LEFT, last(m)), if s.grey { GREY } else { WHITE })
+        put_mascot(mut g, m, Pose { x: home(m), open: m.rest_open != other })
+        f.add(move g)
+    }
+    f
+}
+
+/// Walks in and eats the number digit by digit, from the last to the first. Gives the mascot's column and its step count.
+/// `mid_step`: the legs stay as they are during a bite; otherwise both feet are down.
+fn eat(mut f: Film, s: Still, old: str, m: watchsub.mascot.Mascot, mid_step: bool) -> (i64, u64) {
+    let left = layout(old, LEFT, last(m))
+    let x = home(m)
+    let leg: u64 = 0
+    while left.len() > 0 {
+        let goal = left[left.len() - 1].x - 1
+        while x > goal {
+            x -= 1
+            leg += 1
+            let g = bare(s)
+            write(mut g, left, WHITE)
+            put_mascot(mut g, m, Pose { x, open: true, step2: leg / 2 % 2 == 1 })
+            f.add(move g)
+        }
+        left.truncate(left.len() - 1)
+        while left.len() > 0 && (left[left.len() - 1].c == '.' || left[left.len() - 1].c == ',') { left.truncate(left.len() - 1) }
+        let g = bare(s)
+        write(mut g, left, WHITE)
+        put_mascot(mut g, m, Pose { x, open: false, step2: mid_step && leg / 2 % 2 == 1 })
+        f.add(move g, 2)
+    }
+    (x, leg)
+}
+
+/// The number went up: one bite per digit, home with "+n" behind, then the new number rolls in.
+/// `s` is the place as it stands after the move.
+pub fn rise(s: Still, old: str, by: u64, m: watchsub.mascot.Mascot) -> Film {
+    let f = Film {}
+    let (x, leg) = eat(mut f, s, old, m, false)
+    for open in [true, false, true, false] {
+        let g = bare(s)
+        put_mascot(mut g, m, Pose { x, open })
+        f.add(move g, 2)
+    }
+    let plus = layout("+${watchsub.short.short(by)}", LEFT, last(m))
+    while x < home(m) {
+        x = std.num.min(home(m), x + 2)
+        leg += 1
+        let g = bare(s)
+        for p in plus { if p.x + wide(p.c).to_i64() < x { write_one(mut g, p, GREEN) } }
+        put_mascot(mut g, m, Pose { x, open: false, step2: leg % 2 == 1, mirrored: true })
+        f.add(move g)
+    }
+    let end = bare(s)
+    write(mut end, plus, GREEN)
+    put_resting(mut end, m, false, false)
+    f.add(end.clone(), 16)
+    roll(mut f, end, still(s, m), true, LEFT, last(m))
+    f
+}

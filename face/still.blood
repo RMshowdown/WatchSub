@@ -1,0 +1,72 @@
+/// The pictures that stand still: one place with its number, the full number, and the face with nothing connected.
+namespace watchsub.face
+
+/// The order on the face and in the settings.
+pub const PLACES: [watchsub.place.Place; 3] = [.TikTok, .YouTube, .Facebook]
+
+/// What one place shows at rest.
+pub struct Still {
+    place: watchsub.place.Place
+    text: str               // the short number, or "---"
+    grey: bool = false      // no number yet, or an old one
+    sits: bool = false
+    hat: bool = false
+}
+
+/// Icon and number, without the mascot.
+pub fn bare(s: Still) -> Vec<u32> {
+    let g = blank()
+    put_icon(mut g, s.place, 1)
+    g
+}
+
+pub fn still(s: Still, m: watchsub.mascot.Mascot) -> Vec<u32> {
+    let g = bare(s)
+    write(mut g, layout(s.text, LEFT, last(m)), if s.grey { GREY } else { WHITE })
+    put_resting(mut g, m, s.sits, s.hat)
+    g
+}
+
+pub fn put_resting(mut g: Vec<u32>, m: watchsub.mascot.Mascot, sits: bool, hat: bool) {
+    if !sits && !hat { put_mascot(mut g, m, Pose { x: home(m), open: m.rest_open }); return }
+    put_mascot(mut g, m, Pose { x: home(m), open: false, down: 3 })
+    if hat {
+        let rows = "..W....C...CpC.CpCpC"
+        for i in 0..rows.len() {
+            let c = rows.byte(i)
+            if c == '.' { continue }
+            let rgb: u32 = if c == 'W' { WHITE } else if c == 'C' { GREEN } else { 0xff1f58 }
+            dot(mut g, home(m) + m.hat.to_i64() - 2 + (i % 5).to_i64(), (i / 5).to_i64(), rgb)
+        }
+    }
+}
+
+/// Nothing connected: the three places side by side.
+pub fn nothing(m: watchsub.mascot.Mascot) -> Vec<u32> {
+    let g = blank()
+    for i in 0..PLACES.len() { put_icon(mut g, PLACES[i], 1 + 14 * i.to_i64()) }
+    put_resting(mut g, m, false, false)
+    g
+}
+
+/// Checking a key: one white dash of three, the next one with every step.
+pub fn checking(p: watchsub.place.Place, m: watchsub.mascot.Mascot, step: u64) -> Vec<u32> {
+    let g = blank()
+    put_icon(mut g, p, 1)
+    let dashes = layout("---", LEFT, last(m))
+    for i in 0..dashes.len() { write_one(mut g, dashes[i], if i == step % 3 { WHITE } else { DIM }) }
+    put_resting(mut g, m, false, false)
+    g
+}
+
+/// Every digit over the whole width, with the icon if there is room. `.None` if it is too long even alone.
+pub fn full(p: watchsub.place.Place, n: u64) -> Option<Vec<u32>> {
+    let t = watchsub.short.full(n)
+    let w = width(t, 1)
+    if w > 56 { return .None }
+    let g = blank()
+    let with_icon = w <= 43
+    if with_icon { put_icon(mut g, p, 1) }
+    write(mut g, layout(t, if with_icon { LEFT } else { 1 }, 56, 40), WHITE)
+    .Some(g)
+}

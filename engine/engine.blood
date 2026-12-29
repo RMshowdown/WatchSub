@@ -1,0 +1,144 @@
+/// The engine's own thread. The window sends orders and picks up news; it never waits for the network or the disk.
+/// Between reads the thread sleeps inside Windows until the next due time or the next order: no polling, no ticks.
+namespace watchsub.engine
+
+@derive(Copy) pub enum Error { NoThread }
+
+pub shareable extern service Wait {
+    fn timer(sec: u64, by_hand: i32, name: u64) -> u64 = "CreateWaitableTimerW"
+    fn arm(timer: u64, mut due: i64, period: i32, done: u64, arg: u64, wake_pc: i32) -> i32 = "SetWaitableTimer"
+    fn event(sec: u64, by_hand: i32, set: i32, name: u64) -> u64 = "CreateEventW"
+    fn ring(event: u64) -> i32 = "SetEvent"
+    fn any(count: u32, @ptr handles: [u64], all: i32, ms: u32) -> u32 = "WaitForMultipleObjects"
+    fn close(h: u64) -> i32 = "CloseHandle"
+    fn thread_id() -> u32 = "GetCurrentThreadId"
+    fn nudge(thread: u32, msg: u32, w: u64, l: u64) -> i32 = "PostThreadMessageW"
+    fn exit(code: u32) = "ExitProcess"
+}
+
+const FOREVER: u32 = 0xFFFF_FFFF
+/// Seconds between 1601 (Windows) and 1970.
+const WINDOWS_EPOCH: i64 = 11_644_473_600
+
+/// The window's end. Every call returns at once, except `stop`.
+pub linear struct Engine {
+    priv thread: std.sys.Thread<()>
+    priv orders: std.sync.Sink<watchsub.desk.Order>
+    priv news: std.sync.Channel<watchsub.desk.News>
+    priv bell: u64
+}
+
+/// What moves to the engine's thread.
+linear struct Kit {
+    desk: watchsub.desk.Desk
+    orders: std.sync.Channel<watchsub.desk.Order>
+    news: std.sync.Sink<watchsub.desk.News>
+    bell: u64
+    window: u32
+}
+
+/// Starts the engine. Call it on the window's thread: that thread is nudged when there is news,
+/// which ends its wait for messages, so it needs no timer to look for them.
+pub fn Engine.start(move dir: str, move state: watchsub.keep.State) -> Engine
+    needs { watchsub.net.Net, watchsub.secret.Crypt, Wait, std.sys.Fs, std.sys.Clock, std.sys.Threads }
+    fails { Error }
+{
+    let bell = Wait.event(0, 0, 0, 0)
+    if bell == 0 { fail .NoThread }
+    let orders = std.sync.Channel.unbounded<watchsub.desk.Order>()
+    let news = std.sync.Channel.unbounded<watchsub.desk.News>()
+    let to_engine = orders.sink()
+    let kit = Kit {
+        desk: watchsub.desk.Desk.new(move dir, move state, watchsub.win.now())
+        orders: move orders
+        news: news.sink()
+        bell
+        window: Wait.thread_id()
+    }
+    match std.sys.Thread.spawn(move kit, { move k => run(move k) }) {
+        .Ok(thread) => Engine { thread: move thread, orders: move to_engine, news: move news, bell }
+        .Err(e) => {
+            let Kit { desk: _, orders: o, news: n, .. } = move e.arg
+            std.sync.Channel.release(move o)
+            std.sync.Sink.release(move n)
+            std.sync.Sink.release(move to_engine)
+            std.sync.Channel.release(move news)
+            Wait.close(bell)
+            fail .NoThread
+        }
+    }
+}
+
+/// Hands over an order. The answer comes later as news.
+pub fn Engine.order(e: Engine, move o: watchsub.desk.Order) needs { Wait } {
+    let _ = e.orders.try_send(move o)
+    let _ = Wait.ring(e.bell)
+}
+
+/// The oldest news not yet picked up.
+pub fn Engine.news(e: Engine) -> Option<watchsub.desk.News> { e.news.try_recv().ok() }
+
+/// Ends the engine. Orders already given (a last window place) are carried out first.
+/// If a request is still under way after a second, the whole program ends here: nothing is half-written then.
+pub fn Engine.stop(move e: Engine) needs { Wait, std.sys.Clock } {
+    Engine.order(e, .Stop)
+    for _i in 0..50 {
+        if e.thread.is_finished() { break }
+        std.time.sleep(std.time.millis(20))
+    }
+    if !e.thread.is_finished() { Wait.exit(0) }
+    let Engine { thread, orders, news, bell } = move e
+    std.sys.Thread.join(move thread)
+    std.sync.Sink.release(move orders)
+    std.sync.Channel.release(move news)
+    let _ = Wait.close(bell)
+}
+
+priv fn run(move k: Kit) needs { watchsub.net.Net, watchsub.secret.Crypt, Wait, std.sys.Fs, std.sys.Clock } {
+    let Kit { desk, orders, news, bell, window } = move k
+    let timer = Wait.timer(0, 0, 0)
+    watchsub.keep.sweep(desk.dir)
+    let going = true
+    while going {
+        let out: Vec<watchsub.desk.News> = []
+        while orders.try_recv() is .Ok(o) {
+            if o is .Stop { going = false }
+            desk.take(move o, watchsub.win.now(), mut out)
+            tell(news, window, mut out)
+        }
+        if !going { break }
+        desk.turn(watchsub.win.now(), mut out)
+        tell(news, window, mut out)
+        let next = desk.next()
+        wait(timer, bell, next)
+        if next is .Some(t) {
+            let now = watchsub.win.now()
+            if watchsub.clock.slept(t, now) { desk.woke(now) }
+        }
+    }
+    if timer != 0 { Wait.close(timer) }
+    std.sync.Channel.release(move orders)
+    std.sync.Sink.release(move news)
+}
+
+priv fn tell(news: std.sync.Sink<watchsub.desk.News>, window: u32, mut out: Vec<watchsub.desk.News>) needs { Wait } {
+    if out.is_empty() { return }
+    for n in move std.mem.take(mut out) { let _ = news.try_send(move n) }
+    // Message 0 does nothing by itself; it only ends the window's wait.
+    let _ = Wait.nudge(window, 0, 0, 0)
+}
+
+/// Sleeps until `next` or the bell. The timer holds a time of day, so it is also right after the PC slept;
+/// the plain time limit beside it covers a clock that was set back.
+priv fn wait(timer: u64, bell: u64, next: Option<i64>) needs { Wait, std.sys.Clock } {
+    let .Some(at) = next else { Wait.any(1, [bell], 0, FOREVER); return }
+    let left = std.num.clamp(at - watchsub.win.now(), 0, watchsub.clock.LONGEST)
+    if left == 0 { return }
+    let due = (at + WINDOWS_EPOCH) * 10_000_000
+    let limit = (left * 1000 + 500).to_u32()
+    let _ = if timer != 0 && Wait.arm(timer, mut due, 0, 0, 0, 0) != 0 {
+        Wait.any(2, [bell, timer], 0, limit)
+    } else {
+        Wait.any(1, [bell], 0, limit)
+    }
+}

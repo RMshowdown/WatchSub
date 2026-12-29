@@ -1,0 +1,49 @@
+/// The places a number can come from, and the plain answers the window can show.
+namespace watchsub.place
+
+@derive(Copy, Eq, Show) pub enum Place { Facebook, YouTube, TikTok }
+pub const ALL: [Place; 3] = [.Facebook, .YouTube, .TikTok]
+
+/// Why there is no number. Never carries text from the platform.
+@derive(Copy, Eq, Show) pub enum Why {
+    WrongKey    // the key, app ID, secret or token is not right
+    Expired     // the sign-in ran out or was taken back: connect again
+    NotAllowed  // the key is real but may not read this (API not switched on, permission missing)
+    NotFound    // no such channel, or no Page on this account
+    Limit       // asked too often for today or for now
+    NoNet       // no answer at all
+    Strange     // an answer we do not understand, or the platform is having trouble
+}
+
+@derive(Copy, Eq, Show) pub enum Answer { Number { n: u64 }, Hidden, Failed { why: Why } }
+
+pub fn name(p: Place) -> str {
+    match p { .Facebook => "facebook", .YouTube => "youtube", .TikTok => "tiktok" }
+}
+
+pub fn from_name(t: str) -> Option<Place> {
+    for p in ALL { if name(p) == t { return .Some(p) } }
+    .None
+}
+
+/// A key or token as pasted, or `.None` if it cannot be one. Only plain visible characters pass,
+/// so a pasted line break can never add a second header line.
+pub fn clean(typed: str) -> Option<str> {
+    let t = typed.trim()
+    if t.is_empty() || t.len() > 4096 { return .None }
+    for i in 0..t.len() {
+        let b = t.byte(i)
+        if b < 33 || b > 126 { return .None }
+    }
+    .Some(t)
+}
+
+/// The number a person typed for TikTok: "12,345" or "12345". `.None` if it is anything else.
+pub fn typed_number(typed: str) -> Option<u64> {
+    let t = typed.trim().replace(",", "").replace(" ", "")
+    if t.is_empty() || t.len() > 12 { return .None }
+    for i in 0..t.len() {
+        if t.byte(i) < 48 || t.byte(i) > 57 { return .None }
+    }
+    .Some(std.num.parse_u64(t) catch { std.Malformed { .. } | std.Overflow { .. } => return .None })
+}

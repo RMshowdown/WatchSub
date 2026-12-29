@@ -1,0 +1,65 @@
+/// "Open with Windows": one value under the current user's Run key. No admin rights, no service, no task.
+namespace watchsub.autostart
+
+@derive(Copy) pub enum Error { Refused }
+
+pub shareable extern service Reg {
+    fn create(root: u64, @ptr path: [u16], zero: u32, class: u64, opts: u32, access: u32, sec: u64, mut key: u64, disp: u64) -> i32 = "RegCreateKeyExW"
+    fn set(key: u64, @ptr name: [u16], zero: u32, kind: u32, @ptr data: [u16], bytes: u32) -> i32 = "RegSetValueExW"
+    fn get(root: u64, @ptr path: [u16], @ptr name: [u16], flags: u32, kind: u64, @ptr mut out: [u16], mut bytes: u32) -> i32 = "RegGetValueW"
+    fn close(key: u64) -> i32 = "RegCloseKey"
+    fn delete_value(root: u64, @ptr path: [u16], @ptr name: [u16]) -> i32 = "RegDeleteKeyValueW"
+    fn own_path(module: u64, @ptr mut out: [u16], cap: u32) -> u32 = "GetModuleFileNameW"
+}
+
+pub const RUN: str = r"Software\Microsoft\Windows\CurrentVersion\Run"
+pub const NAME: str = "WatchSub"
+const HKCU: u64 = 0xFFFF_FFFF_8000_0001
+const SET_VALUE: u32 = 2
+const TEXT: u32 = 1
+const TEXT_ONLY: u32 = 2
+const NOT_THERE: i32 = 2
+/// Longest path Windows allows, with room for quotes and the closing NUL.
+const ROOM: u64 = 32_770
+
+/// The real state now. An entry for another path (an old copy of the program) counts as off.
+pub fn is_on(key: str = RUN) -> bool needs { Reg } {
+    let want = command() catch { Error.Refused => return false }
+    let have = Vec.filled<u16>(ROOM, 0u16)
+    let bytes = (ROOM * 2).to_u32()
+    if Reg.get(HKCU, watchsub.win.wide(key), watchsub.win.wide(NAME), TEXT_ONLY, 0, mut have, mut bytes) != 0 { return false }
+    if bytes.to_u64() != want.len() * 2 { return false }
+    for i in 0..want.len() {
+        if lower(have[i]) != lower(want[i]) { return false }
+    }
+    true
+}
+
+pub fn set(on: bool, key: str = RUN) needs { Reg } fails { Error } {
+    let path = watchsub.win.wide(key)
+    if !on {
+        let gone = Reg.delete_value(HKCU, path, watchsub.win.wide(NAME))
+        if gone != 0 && gone != NOT_THERE { fail .Refused }
+        return
+    }
+    let line = command()?
+    let handle: u64 = 0
+    if Reg.create(HKCU, path, 0, 0, 0, SET_VALUE, 0, mut handle, 0) != 0 { fail .Refused }
+    defer Reg.close(handle)
+    if Reg.set(handle, watchsub.win.wide(NAME), 0, TEXT, line, (line.len() * 2).to_u32()) != 0 { fail .Refused }
+}
+
+/// This program's full path in quotes, with a closing NUL.
+priv fn command() -> Vec<u16> needs { Reg } fails { Error } {
+    let path = Vec.filled<u16>(ROOM, 0u16)
+    let n = Reg.own_path(0, mut path, (ROOM - 3).to_u32()).to_u64()
+    if n == 0 || n >= ROOM - 3 { fail .Refused }
+    let out = Vec.with_capacity<u16>(n + 3)
+    out.push(34u16)
+    for i in 0..n { out.push(path[i]) }
+    out.push(34u16)
+    out.push(0u16)
+    out
+}
+
+priv fn lower(c: u16) -> u16 { if c >= 65 && c <= 90 { c + 32 } else { c } }

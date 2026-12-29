@@ -1,0 +1,246 @@
+/// Decides what an order or the clock leads to: asks a platform, keeps the answer, tells the window.
+/// Runs on the engine's own thread and never waits for anything but the network.
+namespace watchsub.desk
+
+/// What the window asks for.
+/// No `Show` on purpose: some of these hold secrets.
+pub enum Order {
+    YouTube { channel: str, key: str }                          // answered by Connected or Refused
+    Facebook { app_id: str, app_secret: str, user_token: str }  // answered by Pages or Refused
+    PickPage { id: str }                                        // one of the last Pages; answered by Connected or Refused
+    TikTok { typed: str }                                       // answered by Connected or Refused
+    Forget { place: watchsub.place.Place }                      // answered by Forgotten or NotSaved
+    Look { look: watchsub.keep.Look }
+    Every { seconds: i64 }                                      // one of `clock.CHOICES`
+    Mark { place: watchsub.place.Place, top: u64, day: i64 }    // a round number was dealt with
+    Sort { order: Vec<str> }
+    Stop
+}
+
+pub struct PageChoice { id: str, name: str }
+
+/// What the window hears.
+pub enum News {
+    Connected { place: watchsub.place.Place, name: str }
+    Refused { place: watchsub.place.Place, why: watchsub.place.Why }
+    Pages { list: Vec<PageChoice> }
+    /// After every read, good or not. `Failed`: keep showing the last number.
+    Count { place: watchsub.place.Place, answer: watchsub.place.Answer, at: i64 }
+    /// The number went up since the last good read, also if the program was closed in between.
+    Rise { place: watchsub.place.Place, old: u64, new: u64 }
+    Forgotten { place: watchsub.place.Place }
+    /// Something could not be written to, or removed from, this PC's disk.
+    NotSaved
+}
+
+pub struct Desk {
+    dir: str
+    state: watchsub.keep.State
+    priv facebook: watchsub.clock.Plan
+    priv youtube: watchsub.clock.Plan
+    /// Pages waiting for a choice. Emptied by the choice, by Forget and by Stop.
+    priv choices: Vec<watchsub.facebook.Page> = []
+}
+
+pub fn Desk.new(move dir: str, move state: watchsub.keep.State, now: i64) -> Desk {
+    let facebook = watchsub.clock.first(state.facebook.at, now, state.every)
+    let youtube = watchsub.clock.first(state.youtube.at, now, state.every)
+    Desk { dir, state, facebook, youtube }
+}
+
+/// The next moment something is due, or `.None` if no account is connected.
+pub fn Desk.next(d: Desk) -> Option<i64> {
+    match (d.state.facebook.on, d.state.youtube.on) {
+        (true, true) => .Some(std.num.min(d.facebook.next, d.youtube.next))
+        (true, false) => .Some(d.facebook.next)
+        (false, true) => .Some(d.youtube.next)
+        (false, false) => .None
+    }
+}
+
+/// After the PC slept: whatever is overdue is read once, a little later, when the network is back.
+pub fn Desk.woke(mut d: Desk, now: i64) {
+    let later = now + watchsub.clock.SETTLE
+    if d.facebook.next < later { d.facebook.next = later }
+    if d.youtube.next < later { d.youtube.next = later }
+}
+
+/// Reads every place that is due.
+pub fn Desk.turn(mut d: Desk, now: i64, mut news: Vec<News>) needs { watchsub.net.Net, std.sys.Fs, watchsub.secret.Crypt } {
+    d.facebook = watchsub.clock.sane(d.facebook, now, d.state.every)
+    d.youtube = watchsub.clock.sane(d.youtube, now, d.state.every)
+    if d.state.facebook.on && watchsub.clock.due(d.facebook, now) {
+        let answer = read_facebook(d.dir)
+        d.facebook = after(answer, d.facebook, now, d.state.every)
+        note(mut d, .Facebook, answer, now, mut news)
+    }
+    if d.state.youtube.on && watchsub.clock.due(d.youtube, now) {
+        let answer = read_youtube(d.dir)
+        d.youtube = after(answer, d.youtube, now, d.state.every)
+        note(mut d, .YouTube, answer, now, mut news)
+    }
+}
+
+/// Carries out one order. `Stop` only clears what is held in memory.
+pub fn Desk.take(mut d: Desk, move order: Order, now: i64, mut news: Vec<News>) needs { watchsub.net.Net, std.sys.Fs, watchsub.secret.Crypt } {
+    match move order {
+        .YouTube { channel, key } => {
+            connect_youtube(mut d, channel, key, now, mut news)
+            watchsub.win.wipe(mut key)
+        }
+        .Facebook { app_id, app_secret, user_token } => {
+            find_pages(mut d, app_id, app_secret, user_token, mut news)
+            watchsub.win.wipe(mut app_secret)
+            watchsub.win.wipe(mut user_token)
+        }
+        .PickPage { id } => pick(mut d, id, now, mut news)
+        .TikTok { typed } => {
+            if watchsub.place.typed_number(typed) is .Some(n) {
+                if !d.state.tiktok.on {
+                    d.state.tiktok = watchsub.keep.Last { on: true }
+                    news.push(.Connected { place: .TikTok, name: "" })
+                }
+                note(mut d, .TikTok, .Number { n }, now, mut news)
+            } else {
+                news.push(.Refused { place: .TikTok, why: .Strange })
+            }
+        }
+        .Forget { place } => {
+            if place is .Facebook { drop_choices(mut d) }
+            let gone = try { watchsub.keep.drop_key(d.dir, place)?; true } catch { watchsub.keep.Error.NotSaved => false }
+            watchsub.keep.set_last(mut d.state, place, watchsub.keep.Last {})
+            save(d, mut news)
+            news.push(if gone { .Forgotten { place } } else { .NotSaved })
+        }
+        .Look { look } => { d.state.look = look; save(d, mut news) }
+        .Every { seconds } => {
+            d.state.every = watchsub.clock.allowed(seconds)
+            d.facebook = watchsub.clock.changed(d.facebook, d.state.facebook.at, now, d.state.every)
+            d.youtube = watchsub.clock.changed(d.youtube, d.state.youtube.at, now, d.state.every)
+            save(d, mut news)
+        }
+        .Mark { place, top, day } => {
+            let l = watchsub.keep.last(d.state, place).to_owned()
+            l.top = std.num.max(l.top, top)
+            watchsub.keep.set_last(mut d.state, place, move l)
+            d.state.day = day
+            save(d, mut news)
+        }
+        .Sort { order } => { d.state.order = move order; save(d, mut news) }
+        .Stop => drop_choices(mut d)
+    }
+}
+
+priv fn read_facebook(dir: str) -> watchsub.place.Answer needs { watchsub.net.Net, std.sys.Fs, watchsub.secret.Crypt } {
+    // No readable secret (another Windows user, a copied folder): the way out is to connect again.
+    let .Some(k) = watchsub.keep.load_key(dir, .Facebook) else { return .Failed { why: .Expired } }
+    let answer = watchsub.facebook.followers(k.id, k.token)
+    watchsub.win.wipe(mut k.token)
+    answer
+}
+
+priv fn read_youtube(dir: str) -> watchsub.place.Answer needs { watchsub.net.Net, std.sys.Fs, watchsub.secret.Crypt } {
+    let .Some(k) = watchsub.keep.load_key(dir, .YouTube) else { return .Failed { why: .Expired } }
+    let answer = channel("id=${k.id}", k.token).count
+    watchsub.win.wipe(mut k.token)
+    answer
+}
+
+priv fn channel(filter: str, key: str) -> watchsub.youtube.Channel needs { watchsub.net.Net } {
+    let ask = watchsub.youtube.ask(filter, key)
+    defer watchsub.win.wipe(mut ask.header)
+    let why: watchsub.place.Why = .Strange
+    try { return watchsub.youtube.read(watchsub.net.Net.send(ask)?) } catch {
+        watchsub.net.Error.NoNet => why = .NoNet
+        watchsub.net.Error.TooBig => {}
+    }
+    watchsub.youtube.Channel { id: "", title: "", count: .Failed { why } }
+}
+
+priv fn connect_youtube(mut d: Desk, typed: str, key: str, now: i64, mut news: Vec<News>) needs { watchsub.net.Net, std.sys.Fs, watchsub.secret.Crypt } {
+    let place: watchsub.place.Place = .YouTube
+    let .Some(filter) = watchsub.youtube.filter(typed) else { news.push(.Refused { place, why: .NotFound }); return }
+    let .Some(good) = watchsub.place.clean(key) else { news.push(.Refused { place, why: .WrongKey }); return }
+    let found = channel(filter, good)
+    if found.count is .Failed { why } { watchsub.win.wipe(mut good); news.push(.Refused { place, why }); return }
+    connected(mut d, place, watchsub.keep.Key { id: found.id, token: move good }, found.title, mut news)
+    if d.state.youtube.on {
+        d.youtube = watchsub.clock.good(now, d.state.every)
+        note(mut d, place, found.count, now, mut news)
+    }
+}
+
+priv fn find_pages(mut d: Desk, app_id: str, app_secret: str, user_token: str, mut news: Vec<News>) needs { watchsub.net.Net } {
+    drop_choices(mut d)
+    let place: watchsub.place.Place = .Facebook
+    let id = app_id.trim()
+    let .Some(secret) = watchsub.place.clean(app_secret) else { news.push(.Refused { place, why: .WrongKey }); return }
+    let .Some(token) = watchsub.place.clean(user_token) else { watchsub.win.wipe(mut secret); news.push(.Refused { place, why: .WrongKey }); return }
+    defer { watchsub.win.wipe(mut secret); watchsub.win.wipe(mut token) }
+    d.choices = watchsub.facebook.pages(id, secret, token) catch {
+        watchsub.facebook.Refused { why } => { news.push(.Refused { place, why }); return }
+    }
+    let list: Vec<PageChoice> = []
+    for p in d.choices { list.push(PageChoice { id: p.id.clone(), name: p.name.clone() }) }
+    news.push(.Pages { list })
+}
+
+priv fn pick(mut d: Desk, id: str, now: i64, mut news: Vec<News>) needs { watchsub.net.Net, std.sys.Fs, watchsub.secret.Crypt } {
+    let place: watchsub.place.Place = .Facebook
+    let key = watchsub.keep.Key { id: "", token: "" }
+    let name = ""
+    for p in d.choices {
+        if p.id == id { key = watchsub.keep.Key { id: p.id.clone(), token: p.token.clone() }; name = p.name.clone() }
+    }
+    if key.id.is_empty() { news.push(.Refused { place, why: .NotFound }); return }
+    let answer = watchsub.facebook.followers(key.id, key.token)
+    if answer is .Failed { why } { watchsub.win.wipe(mut key.token); news.push(.Refused { place, why }); return }
+    drop_choices(mut d)
+    connected(mut d, place, move key, name, mut news)
+    if d.state.facebook.on {
+        d.facebook = watchsub.clock.good(now, d.state.every)
+        note(mut d, place, answer, now, mut news)
+    }
+}
+
+/// Keeps the secret of a new account. The old number goes: another account's number is not a rise.
+priv fn connected(mut d: Desk, place: watchsub.place.Place, move key: watchsub.keep.Key, name: str, mut news: Vec<News>) needs { std.sys.Fs, watchsub.secret.Crypt } {
+    let kept = try { watchsub.keep.save_key(d.dir, place, key)?; true } catch { watchsub.keep.Error.NotSaved => false }
+    watchsub.win.wipe(mut key.token)
+    if !kept { news.push(.NotSaved); return }
+    watchsub.keep.set_last(mut d.state, place, watchsub.keep.Last { on: true, name: name.clone() })
+    news.push(.Connected { place, name: name.clone() })
+}
+
+/// Keeps a good answer and tells the window.
+priv fn note(mut d: Desk, place: watchsub.place.Place, answer: watchsub.place.Answer, now: i64, mut news: Vec<News>) needs { std.sys.Fs } {
+    news.push(.Count { place, answer, at: now })
+    if answer is .Failed { .. } { return }
+    let was = watchsub.keep.last(d.state, place).clone()
+    let now_it_is = watchsub.keep.Last { on: true, name: was.name.clone(), known: true, hidden: answer is .Hidden, count: was.count, at: now, top: was.top }
+    if answer is .Number { n } {
+        if was.known && !was.hidden && n > was.count { news.push(.Rise { place, old: was.count, new: n }) }
+        now_it_is.count = n
+        // Whatever was reached before the first read is old news.
+        if !was.known { now_it_is.top = watchsub.marks.reached(n) }
+    }
+    watchsub.keep.set_last(mut d.state, place, move now_it_is)
+    save(d, mut news)
+}
+
+priv fn after(answer: watchsub.place.Answer, p: watchsub.clock.Plan, now: i64, every: i64) -> watchsub.clock.Plan {
+    if answer is .Failed { why } {
+        if why is .NoNet { watchsub.clock.no_net(p, now, every) } else { watchsub.clock.bad(p, now, every) }
+    } else {
+        watchsub.clock.good(now, every)
+    }
+}
+
+priv fn drop_choices(mut d: Desk) {
+    for p in mut d.choices { watchsub.win.wipe(mut p.token) }
+    d.choices.clear()
+}
+
+priv fn save(d: Desk, mut news: Vec<News>) needs { std.sys.Fs } {
+    watchsub.keep.save(d.dir, d.state) catch { watchsub.keep.Error.NotSaved => news.push(.NotSaved) }
+}

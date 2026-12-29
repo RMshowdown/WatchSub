@@ -1,0 +1,88 @@
+/// YouTube Data API v3, channels.list. The key travels in a header, never in the address.
+/// https://developers.google.com/youtube/v3/docs/channels/list
+namespace watchsub.youtube
+
+pub struct Channel { id: str, title: str, count: watchsub.place.Answer }
+
+/// What a person may type: @name, name, a channel ID, or the channel's address.
+/// Gives the filter for the request, or `.None` if it cannot be a channel.
+pub fn filter(typed: str) -> Option<str> {
+    let t = typed.trim()
+    let cut = std.text.find(t, "?") catch { NotFound { .. } => t.len() }
+    t = t[0..cut].clone()
+    while t.ends_with("/") { t = t[0..t.len() - 1].clone() }
+    if t.contains("youtube.com/") {
+        for tail in ["/featured", "/videos", "/shorts", "/about"] {
+            if t.ends_with(tail) { t = t[0..t.len() - tail.len()].clone() }
+        }
+    }
+    let last = std.text.rfind(t, "/") catch { NotFound { .. } => std.u64.MAX }
+    if last != std.u64.MAX { t = t[last + 1..t.len()].clone() }
+    if t.is_empty() || t == "@" || t.len() > 200 { return .None }
+    let out = if t.starts_with("UC") && t.len() == 24 { "id=" } else { "forHandle=" }
+    if out == "forHandle=" && !t.starts_with("@") { out.push("%40") }
+    std.enc.push_percent(mut out, t, .Component)
+    .Some(out)
+}
+
+pub fn ask(filter: str, key: str) -> watchsub.net.Ask {
+    watchsub.net.Ask {
+        host: .YouTube
+        path: "/youtube/v3/channels?part=snippet,statistics&$filter"
+        header: "X-Goog-Api-Key: $key"
+    }
+}
+
+pub fn read(reply: watchsub.net.Reply) -> Channel {
+    let none = Channel { id: "", title: "", count: .Failed { why: .Strange } }
+    let doc = std.json.Doc.parse_bytes(reply.body) catch { std.json.Bad { .. } => return none }
+    let top = doc.root()
+    if reply.status != 200 {
+        none.count = .Failed { why: refusal(reply.status, top) }
+        return none
+    }
+    // The documented mark of a real answer; anything else is not YouTube speaking.
+    if text(top, "kind") != "youtube#channelListResponse" { return none }
+    let items = top.get("items")
+    let .Some(list) = items else { none.count = .Failed { why: .NotFound }; return none }
+    let .Some(item) = list.at(0) else { none.count = .Failed { why: .NotFound }; return none }
+    let title = if item.get("snippet") is .Some(s) { text(s, "title") } else { "" }
+    let count: watchsub.place.Answer = .Failed { why: .Strange }
+    if item.get("statistics") is .Some(st) {
+        let hidden = if st.get("hiddenSubscriberCount") is .Some(h) { h.as_bool() ?? false } else { false }
+        if hidden {
+            count = .Hidden
+        } else if watchsub.place.typed_number(text(st, "subscriberCount")) is .Some(n) {
+            count = .Number { n }
+        }
+    }
+    Channel { id: text(item, "id"), title, count }
+}
+
+priv fn text(n: std.json.DocNode, key: str) -> str {
+    if n.get(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+/// Google gives a reason word in `errors[].reason` and in `details[].reason`; its free text is never used.
+priv fn refusal(status: u32, top: std.json.DocNode) -> watchsub.place.Why {
+    if status == 429 { return .Limit }
+    let .Some(error) = top.get("error") else { return .Strange }
+    let words: Vec<str> = []
+    for part in ["errors", "details"] {
+        if error.get(part) is .Some(list) {
+            for i in 0..list.len() {
+                if list.at(i) is .Some(one) { words.push(text(one, "reason")) }
+            }
+        }
+    }
+    for w in words {
+        match w {
+            "quotaExceeded" | "dailyLimitExceeded" | "rateLimitExceeded" | "userRateLimitExceeded" | "RATE_LIMIT_EXCEEDED" => return .Limit
+            "API_KEY_INVALID" | "keyInvalid" | "keyExpired" => return .WrongKey
+            "SERVICE_DISABLED" | "accessNotConfigured" | "API_KEY_SERVICE_BLOCKED" | "ACCESS_DENIED" | "forbidden" => return .NotAllowed
+            "channelNotFound" | "notFound" => return .NotFound
+            _ => {}
+        }
+    }
+    if status == 401 { .WrongKey } else if status == 403 { .NotAllowed } else { .Strange }
+}

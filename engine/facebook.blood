@@ -1,0 +1,124 @@
+/// Facebook Graph API: from an app ID, its secret and a short user token to the Pages, then one number per read.
+/// Tokens travel in a header or in the body, never in the address.
+/// https://developers.facebook.com/docs/facebook-login/guides/access-tokens/get-long-lived
+/// https://developers.facebook.com/docs/graph-api/reference/page/
+namespace watchsub.facebook
+
+const VERSION: str = "/v27.0"
+/// All it may do: list the Pages and read them. Nothing that posts.
+pub const LIST: str = "pages_show_list"
+pub const READ: str = "pages_read_engagement"
+
+/// No `Show` on purpose: `token` is a secret.
+pub struct Page { id: str, name: str, token: str }
+@derive(Copy) pub struct Refused { why: watchsub.place.Why }
+
+/// Trades the short token for the Pages with their own lasting tokens. Nothing is kept here.
+pub fn pages(app_id: str, app_secret: str, user_token: str) -> Vec<Page> needs { watchsub.net.Net } fails { Refused } {
+    if !digits(app_id) { fail Refused { why: .WrongKey } }
+    let form = "grant_type=fb_exchange_token"
+    form.push("&client_id=")
+    std.enc.push_percent(mut form, app_id, .Component)
+    form.push("&client_secret=")
+    std.enc.push_percent(mut form, app_secret, .Component)
+    form.push("&fb_exchange_token=")
+    std.enc.push_percent(mut form, user_token, .Component)
+    let trade = watchsub.net.Ask { host: .Facebook, path: "$VERSION/oauth/access_token", form }
+    let traded = try { talk(trade)? } catch {
+        // Code 1 here is a wrong secret; elsewhere it is a passing fault.
+        Refused { why } => { watchsub.win.wipe(mut trade.form); fail Refused { why: if why is .Strange { .WrongKey } else { why } } }
+    }
+    watchsub.win.wipe(mut trade.form)
+    let long = first_text(traded, "access_token")
+    watchsub.win.wipe_bytes(mut traded)
+    defer watchsub.win.wipe(mut long)
+    if long.is_empty() { fail Refused { why: .Strange } }
+
+    let allowed = talk(get("/me/permissions", long))?
+    if !granted(allowed) { fail Refused { why: .NotAllowed } }
+    let raw = talk(get("/me/accounts?fields=id,name,access_token&limit=100", long))?
+    let found = page_list(raw)
+    watchsub.win.wipe_bytes(mut raw)
+    if found.is_empty() { fail Refused { why: .NotFound } }
+    found
+}
+
+/// The followers of one Page.
+pub fn followers(page_id: str, token: str) -> watchsub.place.Answer needs { watchsub.net.Net } {
+    let raw = talk(get("/$page_id?fields=followers_count", token)) catch { Refused { why } => return .Failed { why } }
+    let doc = std.json.Doc.parse_bytes(raw) catch { std.json.Bad { .. } => return .Failed { why: .Strange } }
+    if doc.root().get("followers_count") is .Some(v) {
+        if v.as_u64() is .Some(n) { return .Number { n } }
+    }
+    .Failed { why: .Strange }
+}
+
+pub fn digits(t: str) -> bool {
+    if t.is_empty() || t.len() > 32 { return false }
+    for i in 0..t.len() { if t.byte(i) < 48 || t.byte(i) > 57 { return false } }
+    true
+}
+
+priv fn get(path: str, token: str) -> watchsub.net.Ask {
+    watchsub.net.Ask { host: .Facebook, path: "$VERSION$path", header: "Authorization: Bearer $token" }
+}
+
+/// Sends, and gives the body of a good answer.
+priv fn talk(ask: watchsub.net.Ask) -> Vec<u8> needs { watchsub.net.Net } fails { Refused } {
+    let reply = watchsub.net.Net.send(ask) catch {
+        watchsub.net.Error.NoNet => fail Refused { why: .NoNet }
+        watchsub.net.Error.TooBig => fail Refused { why: .Strange }
+    }
+    if reply.status != 200 { fail Refused { why: refusal(reply.body) } }
+    move reply.body
+}
+
+/// Meta's number codes; its free text is never used.
+/// https://developers.facebook.com/docs/graph-api/guides/error-handling/
+pub fn refusal(body: [u8]) -> watchsub.place.Why {
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => return .Strange }
+    let .Some(error) = doc.root().get("error") else { return .Strange }
+    let .Some(v) = error.get("code") else { return .Strange }
+    let code = v.as_u64() ?? 0
+    match code {
+        190 | 102 => .Expired
+        4 | 17 | 32 | 341 | 613 | 80001 => .Limit
+        3 | 10 => .NotAllowed
+        101 => .WrongKey
+        _ => if code >= 200 && code <= 299 { .NotAllowed } else { .Strange }
+    }
+}
+
+priv fn first_text(body: [u8], key: str) -> str {
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => return "" }
+    if doc.root().get(key) is .Some(v) { v.as_str() ?? "" } else { "" }
+}
+
+priv fn granted(body: [u8]) -> bool {
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => return false }
+    let .Some(list) = doc.root().get("data") else { return false }
+    let may_list = false
+    let may_read = false
+    for i in 0..list.len() {
+        let .Some(one) = list.at(i) else { break }
+        let name = if one.get("permission") is .Some(v) { v.as_str() ?? "" } else { "" }
+        let state = if one.get("status") is .Some(v) { v.as_str() ?? "" } else { "" }
+        may_list = may_list || state == "granted" && name == LIST
+        may_read = may_read || state == "granted" && name == READ
+    }
+    may_list && may_read
+}
+
+priv fn page_list(body: [u8]) -> Vec<Page> {
+    let out: Vec<Page> = []
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => return out }
+    let .Some(list) = doc.root().get("data") else { return out }
+    for i in 0..list.len() {
+        let .Some(one) = list.at(i) else { break }
+        let id = if one.get("id") is .Some(v) { v.as_str() ?? "" } else { "" }
+        let name = if one.get("name") is .Some(v) { v.as_str() ?? "" } else { "" }
+        let token = if one.get("access_token") is .Some(v) { v.as_str() ?? "" } else { "" }
+        if digits(id) && watchsub.place.clean(token) is .Some(_) { out.push(Page { id, name, token }) }
+    }
+    out
+}

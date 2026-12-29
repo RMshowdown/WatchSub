@@ -1,0 +1,192 @@
+/// What stands on each page of the panel, from top to bottom. The heights are fixed, so the window's height is a sum.
+/// Every Thai line of the program is in this file.
+namespace watchsub.window
+
+pub enum Side { None, Quit, Forget, Edit }
+pub enum Main { Close, Go { label: str }, Wait }
+
+pub enum Kind {
+    Place { place: watchsub.place.Place }
+    Rule
+    Auto
+    Every
+    Size
+    End { left: Side, right: Main }
+    Head { place: watchsub.place.Place }
+    Step { text: str, link: Option<Link>, label: str }
+    Paste { held: Held, label: str, bad: bool }
+    Type { typed: Typed, label: str, bad: bool }
+    Note { text: str, bad: bool }
+    Ok { text: str, value: str }
+    Pick { i: u64 }
+}
+
+/// `above` and `below` are the least empty space; between two items the larger one counts.
+pub struct Item { kind: Kind, above: f32 = 0.0, high: f32, below: f32 = 0.0 }
+
+/// Empty space over the first item and under the last one.
+pub const TOP: f32 = 4.0
+pub const BOTTOM: f32 = 14.0
+/// The tallest panel, to choose between opening upwards and downwards once.
+const TALLEST: f32 = 390.0
+
+pub fn title(p: watchsub.place.Place) -> str { match p { .TikTok => "TikTok", .YouTube => "YouTube", .Facebook => "Facebook" } }
+
+pub const QUIT: str = "ปิดโปรแกรม"
+pub const DONE: str = "เสร็จแล้ว"
+pub const WAIT: str = "กำลังเช็ก"
+pub const EDIT: str = "แก้เลข"
+pub const FORGET: str = "เลิกต่อ"
+pub const SURE: str = "กดอีกทีเพื่อเลิกต่อ"
+pub const AUTO: str = "เปิดพร้อม Windows"
+pub const EVERY: str = "เช็กเลขทุก"
+pub const SIZE: str = "ขนาด"
+pub const PASTE: str = "กดเพื่อวาง"
+pub const AGAIN: str = "วางใหม่"
+const PERMISSIONS: str = "ติ๊ก pages_show_list กับ pages_read_engagement"
+const UNSAVED: str = "เซฟลงเครื่องไม่ได้ ลองใหม่อีกที"
+
+pub fn on_off(on: bool) -> str { if on { "เปิด" } else { "ปิด" } }
+
+pub fn pause(seconds: i64) -> str {
+    match seconds { 1_800 => "30 นาที", 3_600 => "1 ชม.", 10_800 => "3 ชม.", _ => "15 นาที" }
+}
+
+/// The right end of a place's row, and true if it asks to connect.
+pub fn value(s: S, p: watchsub.place.Place) -> (str, bool) {
+    let spot = s.spots[index(p)]
+    if !spot.on { return (match p { .TikTok => "ใส่เลขเอง", .YouTube => "ต่อช่อง", .Facebook => "ต่อเพจ" }, true) }
+    if p == .TikTok { return (EDIT, false) }
+    if spot.known && watchsub.clock.old(spot.at, spot.missed, s.wall) { return ("เลขเมื่อ ${(s.wall - spot.at) / 3600} ชม.ก่อน", false) }
+    (spot.name.clone(), false)
+}
+
+/// The line for a refusal.
+fn reason(p: watchsub.place.Place, why: watchsub.place.Why) -> str {
+    match why {
+        .NoNet => "ต่อเน็ตไม่ได้ ลองใหม่อีกที"
+        .Limit | .Strange => "ตอนนี้อีกฝั่งไม่ตอบ ลองใหม่ทีหลังนะ"
+        .WrongKey => if p == .Facebook { "App ID กับ App secret ไม่ตรงกัน ก๊อปใหม่อีกที" } else { "คีย์นี้ใช้ไม่ได้ ก๊อปมาวางใหม่อีกที" }
+        .Expired => if p == .Facebook { "โทเคนนี้ใช้ไม่ได้ สร้างใหม่แล้ววางอีกที" } else { "คีย์นี้ใช้ไม่ได้ ก๊อปมาวางใหม่อีกที" }
+        .NotAllowed => if p == .Facebook { "ไม่เจอเพจ ลองติ๊ก 2 สิทธิ์นั้นแล้วสร้างโทเคนใหม่" } else { "ยังไม่ได้กดเปิดใช้ในข้อ 1" }
+        .NotFound => if p == .Facebook { "ไม่เจอเพจ ลองติ๊ก 2 สิทธิ์นั้นแล้วสร้างโทเคนใหม่" } else { "หาช่องนี้ไม่เจอ เช็กตัวสะกดหลัง @ อีกที" }
+    }
+}
+
+fn row(k: Kind) -> Item { Item { kind: k.clone(), high: 42.0 } }
+fn rule() -> Item { Item { kind: .Rule, above: 6.0, high: 3.0, below: 6.0 } }
+fn step(text: str, link: Option<Link>, label: str) -> Item { Item { kind: .Step { text: text.clone(), link, label: label.clone() }, above: 10.0, high: 20.0, below: 6.0 } }
+fn paste(held: Held, label: str, bad: bool) -> Item { Item { kind: .Paste { held, label: label.clone(), bad }, high: 38.0, below: 6.0 } }
+fn type_in(typed: Typed, label: str, bad: bool) -> Item { Item { kind: .Type { typed, label: label.clone(), bad }, high: 38.0, below: 6.0 } }
+fn say(text: str, bad: bool) -> Item { Item { kind: .Note { text: text.clone(), bad }, above: 4.0, high: 20.0, below: 6.0 } }
+fn end(left: Side, right: Main) -> Item { Item { kind: .End { left: left.clone(), right: right.clone() }, high: 49.0 } }
+
+pub fn S.items(s: S, page: Page) -> Vec<Item> {
+    let out: Vec<Item> = []
+    match page {
+        .Shut => {}
+        .Settings => {
+            for p in watchsub.face.PLACES { out.push(row(.Place { place: p })) }
+            out.push(rule())
+            out.push(row(.Auto))
+            out.push(row(.Every))
+            out.push(row(.Size))
+            out.push(rule())
+            if s.unsaved { out.push(say(UNSAVED, true)) }
+            out.push(end(.Quit, .Close))
+        }
+        .Connect { place } => {
+            out.push(row(.Head { place }))
+            if s.step is .Done { s.done_items(mut out, place) } else if s.step is .Pick {
+                out.push(step("เลือกเพจที่จะโชว์", .None, ""))
+                for i in 0..std.num.min(s.pages.len(), 6) { out.push(row(.Pick { i })) }
+            } else {
+                s.form_items(mut out, place)
+                if s.unsaved { out.push(say(UNSAVED, true)) }
+                let label = if place == .TikTok { "ใช้เลขนี้" } else { "ต่อเลย" }
+                out.push(end(.None, if s.step is .Checking { .Wait } else { .Go { label } }))
+            }
+        }
+    }
+    out
+}
+
+fn S.done_items(s: S, mut out: Vec<Item>, place: watchsub.place.Place) {
+    let spot = s.spots[index(place)]
+    let hand = place == .TikTok
+    let text = if hand { "ใช้เลขนี้แล้ว" } else { "ต่อแล้ว" }
+    let value = if hand { watchsub.short.full(spot.count) } else { spot.name.clone() }
+    out.push(Item { kind: .Ok { text, value }, above: 12.0, high: 20.0, below: 6.0 })
+    out.push(say(if hand { "เลขเปลี่ยนเมื่อไหร่ กลับมาแก้ตรงนี้ได้" } else { "รหัสเก็บไว้ในเครื่องนี้เครื่องเดียว" }, false))
+    if s.unsaved { out.push(say(UNSAVED, true)) }
+    out.push(end(if hand { .Edit } else { .Forget }, .Close))
+}
+
+fn S.form_items(s: S, mut out: Vec<Item>, place: watchsub.place.Place) {
+    let why: Option<watchsub.place.Why> = if s.step is .Bad { why } { .Some(why) } else { .None }
+    let wrong = why == .Some(.WrongKey)
+    let expired = why == .Some(.Expired)
+    let missing = why == .Some(.NotFound)
+    let not_allowed = why == .Some(.NotAllowed)
+    let line = if why is .Some(w) { reason(place, w) } else { "" }
+    let elsewhere = why is .Some(_) && !wrong && !expired && !missing && !not_allowed
+    match place {
+        .TikTok => {
+            out.push(step("ดูจำนวนคนตามที่หน้าโปรไฟล์", .Some(.TikTok), "เปิด TikTok"))
+            out.push(type_in(.Count, "คนตามตอนนี้", why is .Some(_)))
+            if why is .Some(_) { out.push(say("ใส่เป็นตัวเลขอย่างเดียวนะ", true)) }
+            return
+        }
+        .YouTube => {
+            out.push(step("1. กดเปิดใช้ในหน้านี้ก่อน", .Some(.Enable), "เปิดหน้า Google"))
+            if not_allowed { out.push(say(line, true)) }
+            out.push(step("2. สร้าง API key แล้วก๊อปมา", .Some(.NewKey), "ไปหน้าสร้าง"))
+            out.push(paste(.Key, "API key", wrong || expired))
+            if wrong || expired { out.push(say(line, true)) }
+            out.push(step("3. ใส่ชื่อช่องที่ขึ้นต้นด้วย @", .None, ""))
+            out.push(type_in(.Channel, "ชื่อช่อง", missing))
+            if missing { out.push(say(line, true)) }
+        }
+        .Facebook => {
+            out.push(step("1. เปิดแอปของเรา ก๊อป 2 ค่านี้มา", .Some(.Apps), "ไปหน้าแอป"))
+            out.push(type_in(.AppId, "App ID", wrong))
+            out.push(paste(.Secret, "App secret", wrong))
+            if wrong { out.push(say(line, true)) }
+            out.push(step("2. กดสร้างโทเคน แล้วก๊อปมา", .Some(.Token), "ไปหน้าโทเคน"))
+            let bad_token = expired || missing || not_allowed
+            out.push(paste(.Token, "โทเคน", bad_token))
+            if s.step is .Empty || missing || not_allowed { out.push(say(PERMISSIONS, false)) }
+            if bad_token { out.push(say(line, true)) }
+        }
+    }
+    if elsewhere { out.push(say(line, true)) }
+}
+
+/// Height of a page of the panel, in points.
+pub fn tall(items: Vec<Item>) -> f32 {
+    if items.is_empty() { return 0.0 }
+    let sum = TOP + BOTTOM
+    let last: f32 = 0.0
+    for it in items { sum += std.f32.max(last, it.above) + it.high; last = it.below }
+    sum + last
+}
+
+/// Chooses once, when the panel opens, on which side of the face it goes.
+fn S.place_panel(mut s: S) {
+    let p = s.p()
+    s.spread = spread(s.x, s.y, case_w(p).to_f32() / s.k, case_h(p).to_f32() / s.k, s.spare(), TALLEST, s.screen)
+}
+
+/// How much wider the window gets with the panel open.
+pub fn S.spare(s: S) -> f32 { std.f32.max(0.0, PANEL - face_w(s.p()).to_f32() / s.k) }
+
+/// Another size from the settings: a window in a corner stays whole on the screen, the panel stays on its side.
+pub fn S.set_size(mut s: S, i: u64) {
+    s.size = i
+    let p = s.p()
+    s.x = std.f32.max(s.screen.left, std.f32.min(s.x, s.screen.right - case_w(p).to_f32() / s.k))
+    s.y = std.f32.max(s.screen.top, std.f32.min(s.y, s.screen.bottom - case_h(p).to_f32() / s.k))
+    let up = s.spread.up
+    s.place_panel()
+    s.spread.up = up
+}

@@ -1,0 +1,142 @@
+/// Draws the case, the face and the frame of the panel. Dots are triangles with hard edges on whole screen pixels.
+namespace watchsub.window
+
+pub enum Msg {
+    Shot, Turn, FullDone, Dash
+    Case { d: ui.DragKind, x: f32, y: f32 }
+    Corner { d: ui.DragKind }
+    Menu, Back, Shut, Quit
+    Open { place: watchsub.place.Place }
+    Auto
+    Every { seconds: i64 }
+    Size { i: u64 }
+    Follow { link: Link }
+    Paste { held: Held }
+    PasteNext
+    Type { typed: Typed, text: str }
+    Go, Edit, Forget
+    Pick { i: u64 }
+    Play { key: u32 }
+}
+
+pub const BLACK: u32 = 0x050607
+pub const UNLIT: u32 = 0x12151a
+pub const SOFT: u32 = 0xb9c0c8
+
+pub fn ink(rgb: u32) -> ui.Color { ui.Color.from_rgb(rgb & 0xff_ffff, 1.0) }
+
+const HARD: u32 = ui.engine.TRI_SHARP_AB | ui.engine.TRI_SHARP_BC | ui.engine.TRI_SHARP_CA
+
+/// One rectangle; sides in screen pixels.
+fn rect(mut out: Vec<ui.engine.TriInst>, x: i64, y: i64, w: i64, h: i64, c: ui.Color, k: f32) {
+    let l = x.to_f32() / k
+    let t = y.to_f32() / k
+    let r = (x + w).to_f32() / k
+    let b = (y + h).to_f32() / k
+    out.push(ui.engine.tri_solid(l, t, r, t, r, b, c, 1.0, ui.engine.NO_CLIP, HARD))
+    out.push(ui.engine.tri_solid(l, t, r, b, l, b, c, 1.0, ui.engine.NO_CLIP, HARD))
+}
+
+/// The colour between two lit dots of the same colour.
+fn seam(rgb: u32) -> u32 {
+    let out: u32 = 0
+    for shift in [16u32, 8, 0] { out |= ((rgb >> shift & 255) * 62 + 50) / 100 << shift }
+    out
+}
+
+fn same(g: Vec<u32>, x: i64, y: i64, c: u32) -> bool { x < 58 && y < 16 && g[(y * 58 + x).to_u64()] == c }
+
+/// The whole face: a grid of unlit dots, then the lit ones with their seams.
+pub fn mesh(g: Vec<u32>, p: i64, k: f32) -> Vec<ui.engine.TriInst> {
+    let out = Vec.with_capacity<ui.engine.TriInst>(2_000)
+    let d = gap(p)
+    let q = p - d
+    rect(mut out, d, d, 58 * p - d, 16 * p - d, ink(UNLIT), k)
+    for x in 1..58i64 { rect(mut out, x * p, d, d, 16 * p - d, ink(BLACK), k) }
+    for y in 1..16i64 { rect(mut out, d, y * p, 58 * p - d, d, ink(BLACK), k) }
+    for y in 0..16i64 {
+        for x in 0..58i64 {
+            let c = g[(y * 58 + x).to_u64()]
+            if c == 0 { continue }
+            let l = d + x * p
+            let t = d + y * p
+            let right = same(g, x + 1, y, c)
+            let down = same(g, x, y + 1, c)
+            if right { rect(mut out, l + q, t, d, q, ink(seam(c)), k) }
+            if down { rect(mut out, l, t + q, q, d, ink(seam(c)), k) }
+            if right && down && same(g, x + 1, y + 1, c) { rect(mut out, l + q, t + q, d, d, ink(seam(c)), k) }
+            rect(mut out, l, t, q, q, ink(c), k)
+        }
+    }
+    out
+}
+
+/// A drawing in the panel: rows of dots without holes, `size` points a dot. The colour comes from the letter.
+pub fn picture(mut v: ui.View<Msg>, key: str, rows: str, wide: u64, size: f32, k: f32, color: |u8| -> u32) {
+    let px = std.num.max((size * k).round().to_i64(), 1)
+    let out: Vec<ui.engine.TriInst> = []
+    for i in 0..rows.len() {
+        if rows.byte(i) != '.' { rect(mut out, (i % wide).to_i64() * px, (i / wide).to_i64() * px, px, px, ink(color(rows.byte(i))), k) }
+    }
+    let w = wide.to_i64() * px
+    let h = (rows.len() / wide).to_i64() * px
+    v.col(key, ui.Box.fixed(w.to_f32() / k, h.to_f32() / k)) { mut v => v.tris(out) }
+}
+
+pub fn S.window_size(s: S) -> ui.Size {
+    let p = s.p()
+    let w = case_w(p).to_f32() / s.k
+    let h = case_h(p).to_f32() / s.k
+    if s.page is .Shut { ui.Size { w, h } } else { ui.Size { w: w + s.spare(), h: h + tall(s.items(s.page)) } }
+}
+
+pub fn S.window_corner(s: S) -> ui.app.Point {
+    if s.page is .Shut { return ui.app.Point.new(s.x, s.y) }
+    ui.app.Point.new(s.x - s.spread.left, if s.spread.up { s.y - tall(s.items(s.page)) } else { s.y })
+}
+
+/// The column of the face under a point of the window; `.None` beside the face's part of the case.
+pub fn S.column(s: S, x: f32, y: f32) -> Option<i64> {
+    let p = s.p()
+    let left = if s.page is .Shut { 0.0f32 } else { s.spread.left }
+    let col = (((x - left) * s.k - (ring(p) + gap(p)).to_f32()) / p.to_f32()).floor().to_i64()
+    if s.page != .Shut {
+        let top = if s.spread.up { tall(s.items(s.page)) } else { 0.0f32 }
+        if y < top || y > top + case_h(p).to_f32() / s.k { return .None }
+    }
+    .Some(std.num.clamp(col, 0, 57))
+}
+
+pub fn draw(s: S, mut v: ui.View<Msg>) {
+    let p = s.p()
+    let open = s.page != .Shut
+    let case = v.style(ui.Style { bg: .Some(ink(s.mascot.case)), pad: ui.Insets.all(ring(p).to_f32() / s.k) })
+    let dark = v.style(ui.Style { bg: .Some(ink(s.mascot.case_dark)) })
+    let black = v.style(ui.Style { bg: .Some(ink(BLACK)) })
+    let w = face_w(p).to_f32() / s.k
+    let h = face_h(p).to_f32() / s.k
+    v.key(.Escape, ui.Mods {}, .Back)
+    if open { v.key(.Char { ch: 118 }, ui.Mods { cmd: true }, .PasteNext) }
+    if s.sample && !open { for key in PLAY_KEYS { v.key(.Char { ch: key }, ui.Mods {}, .Play { key }) } }
+    v.stack("root", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+        v.col("all", ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            // A drag handler takes the presses too: one that hardly moved is a press.
+            v.on_drag { e => .Some(Msg.Case { d: e.kind, x: e.start_x - e.rect.x, y: e.start_y - e.rect.y }) }
+            v.on_right_click(.Menu)
+            v.col("case", ui.Box { w: .Fill, h: .Fill, style: case }) { mut v =>
+                if open && s.spread.up { panel(s, mut v) }
+                v.row("top", ui.Box { w: .Fill, h: .Fixed(h), style: black }) { mut v =>
+                    if open && s.spread.left > 0.0 { v.spacer("beside", .Fixed(s.spread.left), .Fixed(1.0)) }
+                    v.col("face", ui.Box.fixed(w, h)) { mut v => v.tris(mesh(s.picture(), p, s.k)) }
+                }
+                if open && !s.spread.up { panel(s, mut v) }
+            }
+            v.col("edge", ui.Box { w: .Fill, h: .Fixed(edge(p).to_f32() / s.k), style: dark }) { mut v => }
+        }
+        if !open {
+            v.row("corner_at", ui.Box { w: .Fill, h: .Fill, align: .End, justify: .End }) { mut v =>
+                v.col("corner", ui.Box.fixed(16.0, 16.0)) { mut v => v.on_drag { e => .Some(Msg.Corner { d: e.kind }) } }
+            }
+        }
+    }
+}

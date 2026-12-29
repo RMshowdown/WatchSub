@@ -1,0 +1,62 @@
+/// The drawn signs: digits, letters and the three platform pictures. One letter is one dot, "." is see-through,
+/// a line of the string per row.
+namespace watchsub.face
+
+pub const TALL: u64 = 10
+
+/// The rows of one sign one after the other, `wide(c)` dots each. Empty for a sign we do not have.
+pub fn sign(c: u8) -> str {
+    match c {
+        '0' => ".###.#######.####.####.####.####.####.#######.###."
+        '1' => "..##.#######..##..##..##..##..##..##..##"
+        '2' => ".###.#######.##...##..###.###.###..##...##########"
+        '3' => ".###.#######.##...##.####.###....####.#######.###."
+        '4' => "##.####.####.####.############...##...##...##...##"
+        '5' => "############...####.#####...##...####.#######.###."
+        '6' => ".###.#######.####...####.#######.####.#######.###."
+        '7' => "##########...##...##..###..##...##..###..##...##.."
+        '8' => ".###.#######.####.##.###.#######.####.#######.###."
+        '9' => ".###.#######.####.#######.####...####.#######.###."
+        'K' => "##.####.####.######.###..###..####.##.####.####.##"
+        'M' => "##...####...#####.###################.#.####...####...####...####...##"
+        '.' => "................####"
+        ',' => "................#####."
+        '+' => "..............##....##..############..##....##.............."
+        '-' => "....................##########...................."
+        'B' => "####.#######.####.######.#######.####.###########."
+        _ => ""
+    }
+}
+
+/// Dots per row of a sign.
+pub fn wide(c: u8) -> u64 {
+    match c {
+        '.' | ',' => 2
+        '1' => 4
+        '+' => 6
+        'M' => 7
+        _ => 5
+    }
+}
+
+pub const ICON_WIDE: u64 = 11
+
+/// 10 rows of 11 dots; the letters are colours of `icon_ink`.
+pub fn icon(p: watchsub.place.Place) -> str {
+    match p {
+        .TikTok => ".....cWWp.......cWWWp......cWWWWp.....cWWpWW..cWWcWWp...cWWWcWWp..cWWppcWWp..cWWp.cWWp...cWWWWWp.....cWWWp...."
+        .YouTube => "............rrrrrrrrr.rrrrWrrrrrrrrrrWWrrrrrrrrrWWWrrrrrrrrWWWrrrrrrrrWWrrrrrrrrrWrrrrrr.rrrrrrrrr............"
+        .Facebook => ".bbbbbbbb..bbbbbWWWbb.bbbbWWWWbb.bbbbWWbbbb.bbWWWWWWbb.bbWWWWWWbb.bbbbWWbbbb.bbbbWWbbbb.bbbbWWbbbb..bbbWWbbb.."
+    }
+}
+
+pub fn icon_ink(letter: u8) -> u32 {
+    match letter {
+        'c' => 0x00f0ea
+        'p' => 0xff1f58
+        'W' => 0xffffff
+        'r' => 0xff0a2b
+        'b' => 0x0a6cff
+        _ => 0
+    }
+}

@@ -1,0 +1,50 @@
+/// The real thread, with pretend platforms.
+namespace watchsub.engine
+
+/// A platform that takes 300 ms to answer.
+layer Slow: watchsub.net.Net needs { std.sys.Clock } {
+    fn send(ask: watchsub.net.Ask) -> watchsub.net.Reply fails { watchsub.net.Error } {
+        std.sys.Clock.sleep(std.time.millis(300))
+        watchsub.net.Reply { status: 200, body: std.bytes.of_str(watchsub.fake.channel("1230", false)) }
+    }
+}
+
+test "orders return at once, news comes later, stop saves the last look" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Threads.Live, watchsub.secret.Crypt, Wait, Slow } {
+        let dir = std.r#test.TempDir.keep(move std.r#test.TempDir.with_prefix("watchsub")?)
+        defer { std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => () } }
+        let e = Engine.start(dir.clone(), watchsub.keep.State {})?
+        let begun = std.sys.Clock.now()
+        e.order(.YouTube { channel: "@Example", key: "SECRETkey" })
+        assert std.sys.Clock.now() - begun < 50_000_000
+        assert e.news() is .None
+        let heard: u64 = 0
+        for _i in 0..200 {
+            if heard == 2 { break }
+            if e.news() is .Some(_) { heard += 1 } else { std.time.sleep(std.time.millis(10)) }
+        }
+        assert heard == 2
+        e.order(.Look { look: watchsub.keep.Look { placed: true, x: 5, y: 6, step: 2 } })
+        e.stop()
+        let s = watchsub.keep.load(dir)
+        assert s.look.x == 5 && s.youtube.count == 1230
+    }
+}
+
+test "the thread wakes by itself at the due second" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Live, std.sys.Threads.Live, watchsub.secret.Crypt, Wait, Slow } {
+        let dir = std.r#test.TempDir.keep(move std.r#test.TempDir.with_prefix("watchsub")?)
+        defer { std.sys.Fs.remove_tree(dir) catch { std.sys.IoError { .. } => () } }
+        let state = watchsub.keep.State { youtube: watchsub.keep.Last { on: true, known: true, count: 5, at: watchsub.win.now() - 898 } }
+        let e = Engine.start(dir.clone(), move state)?
+        let begun = std.sys.Clock.now()
+        let heard = false
+        while !heard && std.sys.Clock.now() - begun < 4_000_000_000 {
+            if e.news() is .Some(_) { heard = true } else { std.time.sleep(std.time.millis(10)) }
+        }
+        let ms = (std.sys.Clock.now() - begun) / 1_000_000
+        e.stop()
+        // The timer ends the wait at 2 s at the latest; the spare time limit beside it would need 2.5 s.
+        assert heard && ms > 500 && ms < 2_300
+    }
+}

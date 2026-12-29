@@ -1,0 +1,56 @@
+namespace watchsub.keep
+
+test "a broken, half-written, foreign or huge file means a fresh start" {
+    provide { std.sys.MemFs } {
+        assert load("d") == State {}
+        let s = State { youtube: Last { on: true, name: "Example", known: true, count: 12_345, at: 1_000 }, order: ["tiktok", "facebook", "youtube"] }
+        s.look = Look { placed: true, x: -1920, y: 40, step: 3 }
+        save("d", s)?
+        assert load("d") == s
+        let good = std.sys.Fs.read_text("d/state.json")?
+        for n in 0..good.len() - 1 {
+            std.sys.write_text("d/state.json", good[0..n])?
+            assert load("d") == State {}
+        }
+        let odd: [str; 6] = ["[]", "null", "{\"version\": 2}", good.replace("12345", "-1"), good.replace("12345", "\"x\""), " ".repeat(70_000)]
+        for t in odd { std.sys.write_text("d/state.json", t)?; assert load("d") == State {} }
+        std.sys.write_text("d/state.json", good.replace("\"tiktok\",", "\"facebook\",").replace("\"step\": 3", "\"step\": 900").replace("-1920", "-9999999"))?
+        let fixed = load("d")
+        assert fixed.order == State {}.order && fixed.look.step == 2 && !fixed.look.placed && fixed.youtube.count == 12_345
+        // A file from before the pause could be chosen, and one with a pause nobody offers.
+        std.sys.write_text("d/state.json", good.replace("\"every\": 900,", ""))?
+        assert load("d").every == 900 && load("d").youtube.count == 12_345
+        std.sys.write_text("d/state.json", good.replace("\"every\": 900", "\"every\": 1"))?
+        assert load("d").every == 900
+    }
+}
+
+test "real disk: files are replaced, crash leftovers go, a forgotten key is gone" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, watchsub.secret.Crypt } {
+        let top = std.r#test.TempDir.keep(move std.r#test.TempDir.with_prefix("watchsub-ก")?)
+        defer { std.sys.Fs.remove_tree(top) catch { std.sys.IoError { .. } => () } }
+        let dir = std.path.join(top, "new folder")
+        save(dir, State {})?
+        save(dir, State { look: Look { step: 4 } })?
+        assert load(dir).look.step == 4
+        save_key(dir, .Facebook, Key { id: "1", token: "SECRET" })?
+        save_key(dir, .Facebook, Key { id: "2", token: "SECRETtwo" })?
+        let back = load_key(dir, .Facebook)
+        assert back is .Some(k) && k.id == "2" && k.token == "SECRETtwo"
+        std.sys.write_text(std.path.join(dir, "facebook.key.123.tmp"), "half")?
+        std.sys.write_text(std.path.join(dir, "mascot.txt"), "mine")?
+        drop_key(dir, .Facebook)?
+        drop_key(dir, .Facebook)?
+        assert load_key(dir, .Facebook) is .None
+        let left: Vec<str> = []
+        for e in std.sys.Fs.list(dir)? { left.push(e.name.clone()) }
+        left.sort()
+        std.test.assert_eq("left", std.text.join(left, " "), "mascot.txt state.json")
+    }
+}
+
+test "the data folder" {
+    let env = std.sys.EnvMap.from([("LOCALAPPDATA", r"C:\Example")])?
+    provide { std.sys.Env.Fixed(move env) } { std.test.assert_eq("folder", (folder() ?? "none").replace("/", "\\"), r"C:\Example\WatchSub") }
+    provide { std.sys.Env.Empty } { assert folder() is .None }
+}

@@ -1,0 +1,18 @@
+namespace watchsub.marks
+
+test "the rhythm of the marks" {
+    let cases: [(u64, u64); 14] = [
+        (0, 0), (99, 0), (100, 100), (249, 100), (250, 250), (499, 250), (500, 500), (999, 500), (1_000, 1_000),
+        (2_499, 1_000), (2_500, 2_500), (9_999, 5_000), (10_000, 10_000), (260_000, 250_000),
+    ]
+    for c in cases { std.test.assert_eq("${c.0}", reached(c.0), c.1) }
+}
+
+test "a mark counts once, only on the way up, and only the highest" {
+    assert passed(990, 1_010, 500) == 1_000
+    assert passed(1_000, 1_010, 1_000) == 0
+    assert passed(1_010, 990, 1_000) == 0
+    assert passed(990, 1_010, 1_000) == 0
+    assert passed(90, 5_200, 0) == 5_000
+    assert passed(1_005, 1_010, 0) == 0
+}

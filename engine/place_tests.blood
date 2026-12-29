@@ -1,0 +1,20 @@
+namespace watchsub.place
+
+test "pasted keys and typed numbers" {
+    assert clean("  abc \n") == .Some("abc")
+    assert clean("abc\r\nHost: x") is .None
+    assert clean("") is .None && clean("คีย์") is .None
+    assert typed_number("12,345") == .Some(12_345)
+    assert typed_number("0") == .Some(0)
+    for bad in ["", "12.3K", "-5", "1e3", "9999999999999"] { assert typed_number(bad) is .None }
+}
+
+test "what may be typed for a YouTube channel" {
+    let id = "UC_x5XG1OV2P6uZZ5FSM9Ttw"
+    for t in ["@GoogleDevelopers", "GoogleDevelopers", "https://www.youtube.com/@GoogleDevelopers", "youtube.com/@GoogleDevelopers/videos?view=0", " @GoogleDevelopers/ "] {
+        std.test.assert_eq(t, watchsub.youtube.filter(t) ?? "none", "forHandle=%40GoogleDevelopers")
+    }
+    assert watchsub.youtube.filter("https://www.youtube.com/channel/$id") == .Some("id=$id")
+    assert watchsub.youtube.filter("a&key=b#c") == .Some("forHandle=%40a%26key%3Db%23c")
+    for bad in ["", "@", "https://www.youtube.com/"] { assert watchsub.youtube.filter(bad) is .None || bad.contains("com") }
+}

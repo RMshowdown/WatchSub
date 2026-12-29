@@ -1,0 +1,26 @@
+namespace watchsub.mascot
+
+test "the built-in mascot is whole" {
+    let m = built_in()
+    assert m.name == "Pelican" && m.case == 0xff6a13 && m.outline is .None && !m.rest_open && m.hat == 9
+    assert m.colors.len() == 6
+    assert m.open.len() == 168 && m.shut.len() == 168 && m.step1.len() == 42 && m.step2.len() == 42
+    // Row 1 of `open` starts with "OOO.": the third colour three times, then see-through.
+    assert m.open[14] == 3 && m.open[16] == 3 && m.open[17] == 0
+}
+
+test "a broken file gives the built-in one" {
+    let bad: [str; 8] = [
+        "", "hello", BUILT_IN.replace("[shut]", "[shut"), BUILT_IN.replace("K = #000000", ""), BUILT_IN.replace("hat = 9", "hat = 99"),
+        BUILT_IN.replace(".......O..O...", ".......O..O.."), BUILT_IN.replace("case = #ff6a13", "case = orange"), BUILT_IN[0..700].clone(),
+    ]
+    for b in bad { assert read(b) is .None }
+    provide { std.sys.MemFs } {
+        assert load("d") == built_in()
+        std.sys.Fs.make_dir_all("d")?
+        std.sys.write_text("d/mascot.txt", "[open]\n....")?
+        assert load("d") == built_in()
+        std.sys.write_text("d/mascot.txt", BUILT_IN.replace("Pelican", "Mine").replace("\n", "\r\n"))?
+        assert load("d").name == "Mine"
+    }
+}

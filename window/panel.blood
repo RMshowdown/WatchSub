@@ -1,0 +1,245 @@
+/// Draws the panel: one function per kind of row.
+namespace watchsub.window
+
+const FACE: u8 = 16
+const BOLD: u8 = 17
+pub const FONT: str = "Leelawadee UI"
+const SIDE: f32 = 14.0
+const WHITE: u32 = 0xffffff
+
+fn letters(mut v: ui.View<Msg>, rgb: u32, bold: bool) -> ui.StyleId {
+    v.style(ui.Style { color: .Some(ink(rgb)), font: font(bold) })
+}
+fn font(bold: bool) -> ui.Font { ui.Font { size_pt: 15.0, face: if bold { BOLD } else { FACE }, explicit_face: true, line_height: 20.0 } }
+
+fn line(mut v: ui.View<Msg>, key: str, t: str, rgb: u32, bold: bool = false) {
+    let st = letters(mut v, rgb, bold)
+    v.text_box(key, t, .Hug, .Fixed(20.0), st)
+}
+
+/// Text that gets a line under it while the mouse is over its row.
+fn underlined(mut v: ui.View<Msg>, key: str, t: str, rgb: u32, bold: bool) {
+    let thin = v.style(ui.Style { hover_bg: .Some(ink(rgb)), inherit_hover: true })
+    v.stack(key, ui.Box { w: .Hug, h: .Fixed(24.0) }) { mut v =>
+        v.col("t", ui.Box { w: .Hug, h: .Fill, justify: .Center }) { mut v => line(mut v, "t", t, rgb, bold) }
+        v.col("u", ui.Box { w: .Fill, h: .Fill, justify: .End }) { mut v => v.col("u", ui.Box { w: .Fill, h: .Fixed(1.0), style: thin }) { mut v => } }
+    }
+}
+
+/// Shortens a long name so it fits.
+fn fit(mut v: ui.View<Msg>, t: str, room: f32) -> str {
+    if v.measure_text(t, font(false)) <= room { return t.clone() }
+    let cut = t.len()
+    while cut > 0 {
+        cut = t.floor_char_boundary(cut - 1)
+        let short = "${t[0..cut]}…"
+        if v.measure_text(short, font(false)) <= room { return short }
+    }
+    ""
+}
+
+fn gap_x(mut v: ui.View<Msg>, key: str) { v.spacer(key, .Fill, .Fixed(1.0)) }
+
+pub fn panel(s: S, mut v: ui.View<Msg>) {
+    let items = s.items(s.page)
+    let back = v.style(ui.Style { bg: .Some(ink(BLACK)), pad: ui.Insets { left: SIDE, top: TOP, right: SIDE, bottom: BOTTOM } })
+    // Another page is another panel: nothing typed or focused is carried over.
+    let key = match s.page { .Connect { place } => watchsub.place.name(place), _ => "settings" }
+    v.col("panel", ui.Box { w: .Fill, h: .Fixed(tall(items)), style: back }) { mut v =>
+        v.col(key, ui.Box { w: .Fill, h: .Fill }) { mut v =>
+            let last: f32 = 0.0
+            for i in 0..items.len() {
+                let space = std.f32.max(last, items[i].above)
+                last = items[i].below
+                if space > 0.0 { v.col_at("space", i, ui.Box { w: .Fill, h: .Fixed(space) }) { mut v => } }
+                item(s, mut v, items[i], i)
+            }
+        }
+    }
+}
+
+fn item(s: S, mut v: ui.View<Msg>, it: Item, i: u64) {
+    let flat = ui.Box { w: .Fill, h: .Fixed(it.high), gap: 10.0, align: .Center }
+    let lead = s.mascot.case
+    match it.kind {
+        .Place { place } => v.row_at("place", i, flat) { mut v =>
+            v.on_click(.Open { place })
+            let (t, ask) = value(s, place)
+            platform(mut v, place, s.k)
+            underlined(mut v, "name", title(place), WHITE, true)
+            gap_x(mut v, "gap")
+            let short = fit(mut v, t, 190.0)
+            line(mut v, "value", short, if ask { lead } else { SOFT })
+            arrow(mut v, if ask { lead } else { 0x8b939d }, s.k)
+        }
+        .Rule => v.col_at("rule", i, flat) { mut v =>
+            let dots: Vec<ui.engine.TriInst> = []
+            let px = std.num.max((3.0 * s.k).round().to_i64(), 1)
+            let end = ((std.f32.max(PANEL, face_w(s.p()).to_f32() / s.k) - 2.0 * SIDE) * s.k).to_i64()
+            let x: i64 = 0
+            while x < end { rect(mut dots, x, 0, std.num.min(px, end - x), px, ink(0x3a4048), s.k); x += 3 * px }
+            v.tris(dots)
+        }
+        .Auto => v.row_at("auto", i, flat) { mut v =>
+            v.on_click(.Auto)
+            underlined(mut v, "name", AUTO, WHITE, true)
+            gap_x(mut v, "gap")
+            line(mut v, "value", on_off(s.auto_start), SOFT)
+            switch(mut v, s.auto_start, s.k)
+        }
+        .Every => v.row_at("every", i, flat) { mut v =>
+            line(mut v, "name", EVERY, WHITE, true)
+            gap_x(mut v, "gap")
+            line(mut v, "value", pause(s.every), SOFT)
+            v.row("blocks", ui.Box { w: .Hug, h: .Fill, gap: 1.0, align: .End }) { mut v =>
+                for n in 0..watchsub.clock.CHOICES.len() {
+                    let c = watchsub.clock.CHOICES[n]
+                    block(s, mut v, n, 24.0, 6.0 + 3.0 * n.to_f32(), c == s.every, .Every { seconds: c })
+                }
+            }
+        }
+        .Size => v.row_at("size", i, flat) { mut v =>
+            line(mut v, "name", SIZE, WHITE, true)
+            gap_x(mut v, "gap")
+            v.row("blocks", ui.Box { w: .Hug, h: .Fill, gap: 1.0, align: .End }) { mut v =>
+                for n in 0..STEPS.len() {
+                    let w = 12.0 + 5.0 * n.to_f32()
+                    block(s, mut v, n, w, (w * 0.36).round(), n == s.size, .Size { i: n })
+                }
+            }
+        }
+        .End { left, right } => ending(s, mut v, i, left, right)
+        .Head { place } => v.row_at("head", i, flat) { mut v =>
+            v.on_click(.Back)
+            picture(mut v, "back", "..#.#####.##..#", 3, 2.0, s.k) { _ => 0x8b939d }
+            platform(mut v, place, s.k)
+            underlined(mut v, "name", title(place), WHITE, true)
+            gap_x(mut v, "gap")
+        }
+        .Step { text, link, label } => v.row_at("step", i, flat) { mut v =>
+            line(mut v, "text", text, WHITE)
+            gap_x(mut v, "gap")
+            if link is .Some(to) {
+                v.row("link", ui.Box { w: .Hug, h: .Fill, align: .Center }) { mut v =>
+                    v.on_click(.Follow { link: to })
+                    underlined(mut v, "t", label, lead, false)
+                }
+            }
+        }
+        .Paste { held, label, bad } => {
+            let have = bad || !(match held { .Key => s.form.key.is_empty(), .Secret => s.form.secret.is_empty(), .Token => s.form.token.is_empty() })
+            let frame = field_frame(mut v, bad, 12.0)
+            v.row_at("paste", i, ui.Box { style: frame, ..flat }) { mut v =>
+                if !(s.step is .Checking) { v.on_click(.Paste { held }) }
+                line(mut v, "label", label, SOFT)
+                if have { picture(mut v, "hidden", "##.##.##.##.##.##.##.####.##.##.##.##.##.##.##", 23, 3.0, s.k) { _ => WHITE } }
+                gap_x(mut v, "gap")
+                line(mut v, "side", if have { AGAIN } else { PASTE }, if have { SOFT } else { lead })
+            }
+        }
+        .Type { typed, label, bad } => {
+            let frame = field_frame(mut v, bad, 2.0)
+            v.row_at("type", i, ui.Box { style: frame, ..flat }) { mut v =>
+                line(mut v, "label", label, SOFT)
+                let now = match typed { .Channel => s.form.channel.clone(), .AppId => s.form.app_id.clone(), .Count => s.form.count.clone() }
+                let f = font(false)
+                f.align = .Right
+                let st = v.style(ui.Style { color: .Some(ink(WHITE)), caret_ink: .Some(ink(WHITE)), font: f, bg: .Some(ink(UNLIT)), pad: ui.Insets { right: 10.0 } })
+                // Shown while the field is empty.
+                let hint = if typed is .Channel { "@" } else { "" }
+                v.field("field", hint, now, ui.FieldSpec { h: .Fixed(30.0), style: st }) { move t => Msg.Type { typed, text: move t } }
+            }
+        }
+        .Note { text, bad } => v.row_at("note", i, flat) { mut v => line(mut v, "t", text, if bad { 0xff6b6b } else { SOFT }) }
+        .Ok { text, value } => v.row_at("ok", i, flat) { mut v =>
+            picture(mut v, "tick", "......##.....##.##..##...####.....##....", 8, 3.0, s.k) { _ => 0x1fe05f }
+            line(mut v, "t", text, WHITE)
+            gap_x(mut v, "gap")
+            let short = fit(mut v, value, 190.0)
+            line(mut v, "value", short, WHITE, true)
+        }
+        .Pick { i: n } => v.col_at("pick", i, ui.Box { w: .Fill, h: .Fixed(it.high) }) { mut v =>
+            v.on_click(.Pick { i: n })
+            let top = v.style(ui.Style { bg: .Some(ink(0x2b3038)) })
+            v.col("line", ui.Box { w: .Fill, h: .Fixed(2.0), style: top }) { mut v => }
+            v.row("row", ui.Box { w: .Fill, h: .Fill, align: .Center }) { mut v =>
+                let short = fit(mut v, s.pages[n].name, 280.0)
+                underlined(mut v, "name", short, WHITE, true)
+                gap_x(mut v, "gap")
+                arrow(mut v, lead, s.k)
+            }
+        }
+    }
+}
+
+fn platform(mut v: ui.View<Msg>, p: watchsub.place.Place, k: f32) {
+    picture(mut v, "icon", watchsub.face.icon(p), watchsub.face.ICON_WIDE, 2.0, k) { c => watchsub.face.icon_ink(c) }
+}
+
+fn arrow(mut v: ui.View<Msg>, rgb: u32, k: f32) { picture(mut v, "arrow", "#..##.#####.#..", 3, 2.0, k) { _ => rgb } }
+
+fn switch(mut v: ui.View<Msg>, on: bool, k: f32) {
+    let rows = ""
+    for y in 0..7u64 {
+        for x in 0..14u64 {
+            let corner = (y == 0 || y == 6) && (x == 0 || x == 13)
+            let knob = y > 0 && y < 6 && (if on { x >= 8 && x <= 12 } else { x >= 1 && x <= 5 })
+            rows.push(if corner { "." } else if knob { "k" } else { "t" })
+        }
+    }
+    picture(mut v, "switch", rows, 14, 3.0, k) { c => if c == 'k' { if on { BLACK } else { 0x8b939d } } else { if on { 0x1fe05f } else { 0x2b3038 } } }
+}
+
+/// One of the blocks to choose from: narrow ones are still easy to hit.
+fn block(s: S, mut v: ui.View<Msg>, n: u64, w: f32, h: f32, chosen: bool, move msg: Msg) {
+    let c = if chosen { s.mascot.case } else { 0x4a525c }
+    let st = v.style(ui.Style { bg: .Some(ink(c)), hover_bg: .Some(ink(if chosen { c } else { 0x8b939d })), inherit_hover: true })
+    v.col_ix(n, ui.Box { w: .Fixed(std.f32.max(w + 4.0, 24.0)), h: .Fill, align: .Center, justify: .End, pad: ui.Insets { bottom: 15.0 } }) { mut v =>
+        v.on_click(move msg)
+        v.col("b", ui.Box { style: st, ..ui.Box.fixed(w, h) }) { mut v => }
+    }
+}
+
+fn field_frame(mut v: ui.View<Msg>, bad: bool, right: f32) -> ui.StyleId {
+    let rest: u32 = if bad { 0xff3b3b } else { 0x59626d }
+    v.style(ui.Style {
+        bg: .Some(ink(UNLIT)), hover_bg: .Some(ink(UNLIT)), pressed_bg: .Some(ink(UNLIT)), border_w: 2.0, border: .Some(ink(rest))
+        hover_border: .Some(ink(if bad { rest } else { WHITE })), pad: ui.Insets { left: 12.0, right }
+    })
+}
+
+/// The last row: a quiet choice on the left, the main button on the right.
+fn ending(s: S, mut v: ui.View<Msg>, i: u64, left: Side, right: Main) {
+    v.row_at("end", i, ui.Box { w: .Fill, h: .Fixed(49.0), align: .End }) { mut v =>
+        let (t, rgb, msg): (str, u32, Msg) = match left {
+            .None => ("", SOFT, .Shut)
+            .Quit => (QUIT, SOFT, .Quit)
+            .Edit => (EDIT, SOFT, .Edit)
+            .Forget => if s.sure { (SURE, 0xff5b5b, .Forget) } else { (FORGET, SOFT, .Forget) }
+        }
+        if !t.is_empty() {
+            v.row("left", ui.Box { w: .Hug, h: .Fixed(39.0), align: .Center }) { mut v =>
+                v.on_click(move msg)
+                underlined(mut v, "t", t, rgb, false)
+            }
+        }
+        gap_x(mut v, "gap")
+        match right {
+            .Close => button(s, mut v, DONE, true, .Shut)
+            .Go { label } => button(s, mut v, label, s.ready(), .Go)
+            .Wait => button(s, mut v, WAIT, false, .Go)
+        }
+    }
+}
+
+fn button(s: S, mut v: ui.View<Msg>, label: str, live: bool, move msg: Msg) {
+    let back = if live { s.mascot.case } else { 0x2b3038 }
+    let foot = if live { s.mascot.case_dark } else { UNLIT }
+    let top = v.style(ui.Style { bg: .Some(ink(back)), hover_bg: .Some(ink(if live { WHITE } else { back })), inherit_hover: true })
+    let low = v.style(ui.Style { bg: .Some(ink(foot)), hover_bg: .Some(ink(if live { 0x8b939d } else { foot })), inherit_hover: true })
+    v.col("button", ui.Box { w: .Hug, h: .Fixed(39.0) }) { mut v =>
+        if live { v.on_click(move msg) }
+        v.row("top", ui.Box { w: .Hug, h: .Fixed(36.0), align: .Center, style: top, pad: ui.Insets.xy(18.0, 0.0) }) { mut v => line(mut v, "t", label, if live { 0x000000 } else { WHITE }, true) }
+        v.col("low", ui.Box { w: .Fill, h: .Fixed(3.0), style: low }) { mut v => }
+    }
+}

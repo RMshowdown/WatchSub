@@ -1,0 +1,22 @@
+/// Round numbers of followers: 100, 250, 500, 1,000, 2,500, 5,000, 10,000 and on in the same rhythm.
+namespace watchsub.marks
+
+/// The highest mark at or below `n`; 0 if there is none.
+pub fn reached(n: u64) -> u64 {
+    let best: u64 = 0
+    let ten: u64 = 100
+    while ten <= n {
+        best = ten
+        if ten / 2 * 5 <= n { best = ten / 2 * 5 }
+        if ten * 5 <= n { best = ten * 5 }
+        if ten > 1_000_000_000_000 { break }
+        ten *= 10
+    }
+    best
+}
+
+/// The mark a number has just passed on its way from `old` to `new`; 0 if none, or if `top` says it had its turn.
+pub fn passed(old: u64, new: u64, top: u64) -> u64 {
+    let m = reached(new)
+    if m > old && m > top { m } else { 0 }
+}

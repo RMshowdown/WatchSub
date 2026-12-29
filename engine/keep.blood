@@ -1,0 +1,117 @@
+/// What stays on this PC, in %LOCALAPPDATA%\WatchSub:
+///   state.json     window place, size step, order, and the last numbers with their times. Readable, no secrets.
+///   facebook.key   the Page's id and token, encrypted by Windows
+///   youtube.key    the channel's id and API key, encrypted by Windows
+/// A broken file is the same as no file: the program starts fresh.
+namespace watchsub.keep
+
+/// How the window looks. The window checks for itself that x, y is still on a screen.
+@derive(Copy, Eq, std.Json) pub struct Look { placed: bool = false, x: i64 = 0, y: i64 = 0, step: u64 = 2 }
+
+/// The last good answer of one place.
+@derive(Eq, std.Json) pub struct Last {
+    on: bool = false        // connected, or typed for TikTok
+    name: str = ""          // the Page's or channel's public name
+    known: bool = false     // false: there has been no good answer yet, `count` means nothing
+    hidden: bool = false    // the channel hides its number
+    count: u64 = 0
+    at: i64 = 0             // when it was read, seconds since 1970
+    top: u64 = 0            // the highest round number already dealt with
+}
+
+@derive(Eq, std.Json) pub struct State {
+    version: u64 = 1
+    look: Look = Look {}
+    every: i64 = 900        // seconds between two reads, one of `clock.CHOICES`
+    day: i64 = 0            // the local day, as 20261231, of the last round number
+    order: Vec<str> = ["facebook", "youtube", "tiktok"]
+    facebook: Last = Last {}
+    youtube: Last = Last {}
+    tiktok: Last = Last {}
+}
+
+/// No `Show` on purpose: `token` is a secret.
+@derive(std.Json) pub struct Key { id: str, token: str }
+
+@derive(Copy) pub enum Error { NotSaved }
+
+/// The data folder. `WATCHSUB_DATA` moves it, for tests and for a copy on a stick.
+pub fn folder() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var_non_empty("WATCHSUB_DATA") is .Some(d) { return .Some(d) }
+    if std.sys.Env.var_non_empty("LOCALAPPDATA") is .Some(d) { return .Some(std.path.join(d, "WatchSub")) }
+    .None
+}
+
+pub fn load(dir: str) -> State needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read_regular_bounded(state_file(dir), 65_536) catch { std.sys.IoError { .. } => return State {} }
+    let s = std.json.decode_bytes<State>(raw) catch { std.json.Bad { .. } => return State {} }
+    if s.version != 1 { return State {} }
+    if !whole_order(s.order) { s.order = State {}.order }
+    s.every = watchsub.clock.allowed(s.every)
+    if s.look.step > 5 { s.look.step = 2 }
+    if s.look.x.abs() > 100_000 || s.look.y.abs() > 100_000 { s.look.placed = false }
+    s
+}
+
+/// Written beside the old file, then put in its place, so a crash leaves the old one whole.
+pub fn save(dir: str, s: State) needs { std.sys.Fs } fails { Error } {
+    put(dir, state_file(dir), std.json.encode_pretty(s))?
+}
+
+pub fn save_key(dir: str, p: watchsub.place.Place, k: Key) needs { std.sys.Fs, watchsub.secret.Crypt } fails { Error } {
+    let plain = std.json.encode(k)
+    let sealed = watchsub.secret.lock(plain) catch { watchsub.secret.Error.Locked => { watchsub.win.wipe(mut plain); fail .NotSaved } }
+    watchsub.win.wipe(mut plain)
+    put(dir, key_file(dir, p), sealed)?
+}
+
+pub fn load_key(dir: str, p: watchsub.place.Place) -> Option<Key> needs { std.sys.Fs, watchsub.secret.Crypt } {
+    let sealed = std.sys.Fs.read_regular_bounded(key_file(dir, p), 65_536) catch { std.sys.IoError { .. } => return .None }
+    let plain = watchsub.secret.unlock(sealed) catch { watchsub.secret.Error.Locked => return .None }
+    let k = std.json.decode_bytes<Key>(plain) catch { std.json.Bad { .. } => { watchsub.win.wipe_bytes(mut plain); return .None } }
+    watchsub.win.wipe_bytes(mut plain)
+    .Some(k)
+}
+
+/// Removes the secret. Succeeds only if the file is really gone.
+pub fn drop_key(dir: str, p: watchsub.place.Place) needs { std.sys.Fs } fails { Error } {
+    let path = key_file(dir, p)
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => () }
+    sweep(dir)
+    let still = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => fail .NotSaved }
+    if still { fail .NotSaved }
+}
+
+/// Removes half-written files a crash may have left beside ours.
+pub fn sweep(dir: str) needs { std.sys.Fs } {
+    let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
+    for e in all {
+        let ours = e.name.contains("state.json") || e.name.contains("facebook.key") || e.name.contains("youtube.key")
+        let whole = e.name == "state.json" || e.name == "facebook.key" || e.name == "youtube.key"
+        if ours && !whole { std.sys.Fs.remove(std.path.join(dir, e.name)) catch { std.sys.IoError { .. } => () } }
+    }
+}
+
+pub fn last(s: State, p: watchsub.place.Place) -> view Last from { s } {
+    match p { .Facebook => s.facebook, .YouTube => s.youtube, .TikTok => s.tiktok }
+}
+
+pub fn set_last(mut s: State, p: watchsub.place.Place, move l: Last) {
+    match p { .Facebook => s.facebook = move l, .YouTube => s.youtube = move l, .TikTok => s.tiktok = move l }
+}
+
+priv fn put(dir: str, path: str, bytes: [u8]) needs { std.sys.Fs } fails { Error } {
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write_atomic(path, bytes)?
+    } catch { std.sys.IoError { .. } => fail .NotSaved }
+}
+
+priv fn state_file(dir: str) -> str { std.path.join(dir, "state.json") }
+priv fn key_file(dir: str, p: watchsub.place.Place) -> str { std.path.join(dir, "${watchsub.place.name(p)}.key") }
+
+priv fn whole_order(order: Vec<str>) -> bool {
+    if order.len() != watchsub.place.ALL.len() { return false }
+    for p in watchsub.place.ALL { if !order.contains(watchsub.place.name(p)) { return false } }
+    true
+}

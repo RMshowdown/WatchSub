@@ -1,0 +1,155 @@
+/// The whole way from an order to the news, with pretend platforms and a disk in memory (secrets are really encrypted).
+namespace watchsub.desk
+
+priv fn show(news: Vec<News>) -> str {
+    let out: Vec<str> = []
+    for n in news {
+        out.push(match n {
+            .Connected { place, name } => "connected ${watchsub.place.name(place)} $name"
+            .Refused { place, why } => "refused ${watchsub.place.name(place)} $why"
+            .Pages { list } => "pages ${list.len()} ${list[0].name}"
+            .Count { place, answer, .. } => "count ${watchsub.place.name(place)} $answer"
+            .Rise { old, new, .. } => "rise $old $new"
+            .Forgotten { place } => "forgotten ${watchsub.place.name(place)}"
+            .NotSaved => "not saved"
+        })
+    }
+    std.text.join(out, "; ").replace("Answer.", "").replace("Why.", "")
+}
+
+priv fn youtube_order() -> Order { .YouTube { channel: "@Example", key: "SECRETkey" } }
+priv fn facebook_order() -> Order { .Facebook { app_id: "123", app_secret: "SECRETapp", user_token: "SECRETuser" } }
+
+/// Connects in `mode` on a fresh desk and tells what the window would hear.
+priv fn try_connect(mode: str, move order: Order) -> str needs { watchsub.secret.Crypt } {
+    provide { std.sys.MemFs, watchsub.fake.Platforms(mode.clone()) } {
+        let d = Desk.new("d", watchsub.keep.State {}, 1_000)
+        let news: Vec<News> = []
+        let is_page = order is .Facebook { .. }
+        d.take(move order, 1_000, mut news)
+        if is_page && news[0] is .Pages { .. } { news.clear(); d.take(.PickPage { id: "1353269864728879" }, 1_000, mut news) }
+        show(news)
+    }
+}
+
+test "YouTube: every answer in plain words" {
+    let cases: [(str, str); 11] = [
+        ("ok", "connected youtube Example channel; count youtube Number { n: 1230 }"), ("hidden", "connected youtube Example channel; count youtube Hidden"),
+        ("nochannel", "refused youtube NotFound"), ("nokey", "refused youtube NotAllowed"), ("quota", "refused youtube Limit"), ("badkey", "refused youtube WrongKey"),
+        ("html", "refused youtube Strange"), ("empty", "refused youtube Strange"), ("text", "refused youtube Strange"), ("nonet", "refused youtube NoNet"), ("huge", "refused youtube Strange"),
+    ]
+    provide { watchsub.secret.Crypt } { for c in cases { std.test.assert_eq(c.0, try_connect(c.0, youtube_order()), c.1) } }
+}
+
+test "Facebook: every answer in plain words" {
+    let cases: [(str, str); 8] = [
+        ("ok", "connected facebook Cute Kitten Page; count facebook Number { n: 1234 }"), ("badsecret", "refused facebook WrongKey"),
+        ("declined", "refused facebook NotAllowed"), ("nopage", "refused facebook NotFound"), ("expired", "refused facebook Expired"),
+        ("limit", "refused facebook Limit"), ("nofield", "refused facebook Strange"), ("nonet", "refused facebook NoNet"),
+    ]
+    provide { watchsub.secret.Crypt } { for c in cases { std.test.assert_eq(c.0, try_connect(c.0, facebook_order()), c.1) } }
+}
+
+test "a rise is told once, a failure keeps the last number, forgetting removes everything" {
+    provide { std.sys.MemFs, watchsub.secret.Crypt } {
+        let d = Desk.new("d", watchsub.keep.State {}, 1_000)
+        assert d.next() is .None
+        let news: Vec<News> = []
+        provide { watchsub.fake.Platforms("ok") } { d.take(youtube_order(), 1_000, mut news); news.clear(); d.turn(1_500, mut news) }
+        assert news.is_empty()
+        assert d.next() == .Some(1_900)
+        provide { watchsub.fake.Platforms("more") } { d.turn(1_900, mut news); d.turn(1_901, mut news) }
+        std.test.assert_eq("rise", show(news), "count youtube Number { n: 1250 }; rise 1230 1250")
+        news.clear()
+        provide { watchsub.fake.Platforms("nonet") } { d.turn(2_800, mut news); d.turn(2_801, mut news) }
+        std.test.assert_eq("failure", show(news), "count youtube Failed { why: NoNet }")
+        assert d.next() == .Some(3_700)
+        assert d.state.youtube.count == 1250 && d.state.youtube.at == 1_900
+
+        // Files: the number is readable, the key is not.
+        let text = std.sys.Fs.read_text("d/state.json")?
+        assert text.contains("1250") && !text.contains("SECRET")
+        let sealed = std.sys.Fs.read("d/youtube.key")?
+        assert !std.text.from_utf8_lossy(sealed).contains("SECRET")
+        assert watchsub.keep.load("d") == d.state
+
+        // The program was closed for a day and the number went up in between.
+        let later = Desk.new("d", watchsub.keep.load("d"), 90_000)
+        news.clear()
+        provide { watchsub.fake.Platforms("ok") } { later.turn(90_000, mut news) }
+        std.test.assert_eq("no rise when it fell", show(news), "count youtube Number { n: 1230 }")
+
+        news.clear()
+        provide { watchsub.fake.Platforms("ok") } { d.take(.Forget { place: .YouTube }, 5_000, mut news) }
+        std.test.assert_eq("forgotten", show(news), "forgotten youtube")
+        assert !std.sys.Fs.exists("d/youtube.key")?
+        assert std.sys.Fs.list("d")?.len() == 1
+        assert d.next() is .None
+        assert !std.sys.Fs.read_text("d/state.json")?.contains("Example channel")
+    }
+}
+
+test "TikTok is a typed number, and a lost key asks to connect again" {
+    provide { std.sys.MemFs, watchsub.secret.Crypt, watchsub.fake.Platforms("ok") } {
+        let d = Desk.new("d", watchsub.keep.State {}, 1_000)
+        let news: Vec<News> = []
+        d.take(.TikTok { typed: "181" }, 1_000, mut news)
+        d.take(.TikTok { typed: "1,200" }, 1_001, mut news)
+        d.take(.TikTok { typed: "lots" }, 1_002, mut news)
+        std.test.assert_eq("tiktok", show(news), "connected tiktok ; count tiktok Number { n: 181 }; count tiktok Number { n: 1200 }; rise 181 1200; refused tiktok Strange")
+        assert d.next() is .None
+        news.clear()
+        d.take(youtube_order(), 1_000, mut news)
+        std.sys.Fs.write("d/youtube.key", std.bytes.of_str("copied from another PC"))?
+        news.clear()
+        d.turn(1_900, mut news)
+        std.test.assert_eq("lost key", show(news), "count youtube Failed { why: Expired }")
+        d.woke(50_000)
+        assert d.next() == .Some(50_020)
+    }
+}
+
+test "the pause is kept, works at once, and a start without network gets one early second try" {
+    provide { std.sys.MemFs, watchsub.secret.Crypt } {
+        let d = Desk.new("d", watchsub.keep.State {}, 10_000)
+        let news: Vec<News> = []
+        provide { watchsub.fake.Platforms("ok") } { d.take(youtube_order(), 10_000, mut news) }
+        assert d.next() == .Some(10_900)
+        d = provide { watchsub.fake.Platforms("ok") } { d.take(.Every { seconds: 10_800 }, 10_100, mut news); move d }
+        assert d.next() == .Some(20_800)
+        assert watchsub.keep.load("d").every == 10_800
+        // One hour later the choices are pressed through quickly: one read.
+        news.clear()
+        provide { watchsub.fake.Platforms("ok") } {
+            let now: i64 = 13_600
+            for s in [900i64, 1_800, 3_600, 10_800, 900, 1_800] { d.take(.Every { seconds: s }, now, mut news); d.turn(now, mut news); now += 1 }
+        }
+        assert news.len() == 1
+        assert d.next() == .Some(15_400)
+
+        let later = Desk.new("d", watchsub.keep.load("d"), 90_000)
+        news.clear()
+        provide { watchsub.fake.Platforms("nonet") } {
+            later.turn(90_000, mut news)
+            assert later.next() == .Some(90_060)
+            later.turn(90_060, mut news)
+            assert later.next() == .Some(91_860)
+        }
+        assert news.len() == 2
+    }
+}
+
+test "round numbers: the first read is no news, and one that was dealt with stays so" {
+    provide { std.sys.MemFs, watchsub.secret.Crypt, watchsub.fake.Platforms("ok") } {
+        let d = Desk.new("d", watchsub.keep.State {}, 1_000)
+        let news: Vec<News> = []
+        d.take(.TikTok { typed: "990" }, 1_000, mut news)
+        assert d.state.tiktok.top == 500
+        d.take(.TikTok { typed: "1010" }, 1_001, mut news)
+        assert d.state.tiktok.top == 500
+        d.take(.Mark { place: .TikTok, top: 1_000, day: 20261231 }, 1_002, mut news)
+        d.take(.TikTok { typed: "900" }, 1_003, mut news)
+        let s = watchsub.keep.load("d")
+        assert s.tiktok.top == 1_000 && s.day == 20261231 && s.tiktok.count == 900
+    }
+}

@@ -1,0 +1,32 @@
+/// Works on its own key, never on the real Run key.
+namespace watchsub.autostart
+
+const TRY: str = r"Software\WatchSubTest"
+
+extern service Clean { fn drop_key(root: u64, @ptr path: [u16]) -> i32 = "RegDeleteKeyW" }
+
+test "on, off, and another path counts as off" {
+    provide { Reg, Clean } {
+        defer { let _ = Clean.drop_key(HKCU, watchsub.win.wide(TRY)) }
+        assert !is_on(TRY)
+        set(true, TRY)?
+        assert is_on(TRY)
+        set(true, TRY)?
+        assert is_on(TRY)
+        put_other(r#""C:\Old copy\WatchSub.exe""#)
+        assert !is_on(TRY)
+        set(true, TRY)?
+        assert is_on(TRY)
+        set(false, TRY)?
+        assert !is_on(TRY)
+        set(false, TRY)?
+    }
+}
+
+priv fn put_other(line: str) needs { Reg } {
+    let key: u64 = 0
+    let w = watchsub.win.wide(line)
+    assert Reg.create(HKCU, watchsub.win.wide(TRY), 0, 0, 0, SET_VALUE, 0, mut key, 0) == 0
+    assert Reg.set(key, watchsub.win.wide(NAME), 0, TEXT, w, (w.len() * 2).to_u32()) == 0
+    let _ = Reg.close(key)
+}

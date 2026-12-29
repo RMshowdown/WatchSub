@@ -1,0 +1,42 @@
+/// The six sizes of the window. Everything is chosen in whole screen pixels, so every dot is the same size.
+namespace watchsub.window
+
+/// Pixels from one dot to the next.
+pub const STEPS: [i64; 6] = [3, 4, 5, 6, 8, 10]
+/// The size at the first start.
+pub const FIRST: u64 = 2
+/// Least width of what is inside the case while the panel is open, in points.
+pub const PANEL: f32 = 349.0
+
+pub fn gap(p: i64) -> i64 { if p < 10 { 1 } else { 2 } }
+pub fn ring(p: i64) -> i64 { p + 1 }
+pub fn edge(p: i64) -> i64 { if p < 6 { 1 } else { 2 } }
+pub fn face_w(p: i64) -> i64 { 58 * p + gap(p) }
+pub fn face_h(p: i64) -> i64 { 16 * p + gap(p) }
+pub fn case_w(p: i64) -> i64 { face_w(p) + 2 * ring(p) }
+pub fn case_h(p: i64) -> i64 { face_h(p) + 2 * ring(p) + edge(p) }
+
+/// The step whose width is nearest to `want` pixels.
+pub fn nearest(want: i64) -> u64 {
+    let best: u64 = 0
+    for i in 0..STEPS.len() { if (case_w(STEPS[i]) - want).abs() < (case_w(STEPS[best]) - want).abs() { best = i } }
+    best
+}
+
+/// A part of a screen, in points.
+@derive(Copy, Eq, Show) pub struct Area { left: f32 = 0.0, top: f32 = 0.0, right: f32 = 0.0, bottom: f32 = 0.0 }
+
+/// Where the open panel goes: how far the case starts left of the face's own case, and above or below.
+@derive(Copy, Eq, Show) pub struct Spread { left: f32 = 0.0, up: bool = false }
+
+/// `x`, `y`, `w`, `h`: the closed window. `spare`: how much wider it gets. `tall`: the panel's height.
+/// The face itself never moves on the screen, so near an edge it does not stand in the middle of the panel.
+pub fn spread(x: f32, y: f32, w: f32, h: f32, spare: f32, tall: f32, screen: Area) -> Spread {
+    let want = (spare / 2.0).floor()
+    let over = x - want + w + spare - screen.right
+    if over > 0.0 { want += over.ceil() }
+    if x - want < screen.left { want = (x - screen.left).floor() }
+    let below = screen.bottom - (y + h)
+    let above = y - screen.top
+    Spread { left: std.num.clamp(want, 0.0, spare), up: below < tall && above > below }
+}

@@ -1,0 +1,99 @@
+/// What the window asks of Windows itself: mouse, screens, links, one start at a time.
+namespace watchsub.window
+
+@repr(C) @derive(Copy) pub struct Point { x: i32 = 0, y: i32 = 0 }
+@repr(C) @derive(Copy) pub struct Screen {
+    size: u32 = 40
+    left: i32 = 0, top: i32 = 0, right: i32 = 0, bottom: i32 = 0
+    work_left: i32 = 0, work_top: i32 = 0, work_right: i32 = 0, work_bottom: i32 = 0
+    flags: u32 = 0
+}
+@repr(C) @derive(Copy) pub struct Date {
+    year: u16 = 0, month: u16 = 0, weekday: u16 = 0, day: u16 = 0, hour: u16 = 0, minute: u16 = 0, second: u16 = 0, ms: u16 = 0
+}
+
+pub extern service Win {
+    fn cursor(mut p: Point) -> i32 = "GetCursorPos"
+    fn find(class: u64, @ptr title: [u16]) -> u64 = "FindWindowW"
+    fn front() -> u64 = "GetForegroundWindow"
+    fn to_front(hwnd: u64) -> i32 = "SetForegroundWindow"
+    fn place(hwnd: u64, after: u64, x: i32, y: i32, w: i32, h: i32, flags: u32) -> i32 = "SetWindowPos"
+    fn mutex(sec: u64, owner: i32, @ptr name: [u16]) -> u64 = "CreateMutexW"
+    fn last_error() -> u32 = "GetLastError"
+    fn button(key: i32) -> i16 = "GetKeyState"
+    fn screen_at(point: u64, or_else: u32) -> u64 = "MonitorFromPoint"
+    fn screen_info(screen: u64, mut out: Screen) -> i32 = "GetMonitorInfoW"
+    fn setting(which: u32, a: u32, mut out: i32, c: u32) -> i32 = "SystemParametersInfoW"
+    fn desk(flags: u32, inherit: i32, access: u32) -> u64 = "OpenInputDesktop"
+    fn desk_done(desk: u64) -> i32 = "CloseDesktop"
+    fn date(mut out: Date) = "GetLocalTime"
+    fn open(owner: u64, @ptr verb: [u16], @ptr what: [u16], args: u64, dir: u64, show: i32) -> u64 = "ShellExecuteW"
+}
+
+const NEAREST: u32 = 2
+const PRIMARY: u32 = 1
+const NO_SCREEN: u32 = 0
+
+/// The part of the screen at this point that the taskbar leaves free, in points; `.None` if no screen is there.
+pub fn screen(x: f32, y: f32, k: f32, or_else: u32 = NO_SCREEN) -> Option<Area> needs { Win } {
+    let px = (x.floor().to_i64() & 0xffff_ffff).to_u64()
+    let py = (y.floor().to_i64() & 0xffff_ffff).to_u64()
+    let h = Win.screen_at(py << 32 | px, or_else)
+    let s = Screen {}
+    if h == 0 || Win.screen_info(h, mut s) == 0 { return .None }
+    // Points are counted from each screen's own corner.
+    let l = s.left.to_f32()
+    let t = s.top.to_f32()
+    .Some(Area {
+        left: l + (s.work_left - s.left).to_f32() / k, top: t + (s.work_top - s.top).to_f32() / k
+        right: l + (s.work_right - s.left).to_f32() / k, bottom: t + (s.work_bottom - s.top).to_f32() / k
+    })
+}
+
+/// "Animation effects" switched off in Windows.
+pub fn calm() -> bool needs { Win } {
+    let on: i32 = 1
+    Win.setting(0x1042, 0, mut on, 0) != 0 && on == 0
+}
+
+/// True while the PC is locked: then the desktop that gets the keys is not ours to open.
+pub fn locked() -> bool needs { Win } {
+    let d = Win.desk(0, 0, 0x100)
+    if d == 0 { return true }
+    let _ = Win.desk_done(d)
+    false
+}
+
+/// Today as 20261231.
+pub fn today() -> i64 needs { Win } {
+    let d = Date {}
+    Win.date(mut d)
+    d.year.to_i64() * 10_000 + d.month.to_i64() * 100 + d.day.to_i64()
+}
+
+/// The pages a person needs to connect. Nothing else is ever opened.
+@derive(Copy, Eq, Show) pub enum Link { Enable, NewKey, Apps, Token, TikTok }
+
+pub fn address(l: Link) -> str {
+    match l {
+        .Enable => "https://console.cloud.google.com/apis/library/youtube.googleapis.com"
+        .NewKey => "https://console.cloud.google.com/apis/credentials"
+        .Apps => "https://developers.facebook.com/apps/"
+        .Token => "https://developers.facebook.com/tools/explorer/"
+        .TikTok => "https://www.tiktok.com/profile"
+    }
+}
+
+/// Opens the page in the person's own browser.
+pub fn browse(l: Link) needs { Win } {
+    let _ = Win.open(0, watchsub.win.wide("open"), watchsub.win.wide(address(l)), 0, 0, 1)
+}
+
+/// Lifts the running program's window above the others.
+pub fn show_first(title: str) needs { Win } {
+    let h = Win.find(0, watchsub.win.wide(title))
+    if h == 0 { return }
+    // Topmost again, same place, same size.
+    let _ = Win.place(h, std.u64.MAX, 0, 0, 0, 0, 0x13)
+    let _ = Win.to_front(h)
+}

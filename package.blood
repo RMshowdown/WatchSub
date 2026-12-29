@@ -1,0 +1,25 @@
+Package {
+    name: "watchsub"
+    version: "1.0.0"
+    entry: "watchsub.main"
+    toolchain: "0.0.26"
+    deps: [
+        Dep { name: "ui", source: .Blood, allow_ffi: true, allow_callbacks: ["blood_ui_live_relayout_cb"] }
+        Dep { name: "ui.app", source: .Blood, allow_ffi: true }
+    ]
+    ffi: Ffi {
+        symbols: [
+            "WinHttpOpen", "WinHttpConnect", "WinHttpOpenRequest", "WinHttpSendRequest", "WinHttpReceiveResponse",
+            "WinHttpQueryHeaders", "WinHttpReadData", "WinHttpCloseHandle", "WinHttpSetTimeouts", "WinHttpSetOption",
+            "CryptProtectData", "CryptUnprotectData", "LocalAlloc", "LocalFree", "RtlMoveMemory", "memcpy",
+            "RegCreateKeyExW", "RegSetValueExW", "RegGetValueW", "RegCloseKey", "RegDeleteKeyValueW", "RegDeleteKeyW",
+            "GetModuleFileNameW", "GetCurrentThreadId", "PostThreadMessageW", "GetTickCount64", "ExitProcess",
+            "CreateWaitableTimerW", "SetWaitableTimer", "CreateEventW", "SetEvent", "WaitForMultipleObjects", "CloseHandle",
+            "GetCursorPos", "FindWindowW", "GetForegroundWindow", "SetForegroundWindow", "SetWindowPos", "CreateMutexW", "GetLastError", "GetKeyState",
+            "MonitorFromPoint", "GetMonitorInfoW", "SystemParametersInfoW", "OpenInputDesktop", "CloseDesktop", "GetLocalTime", "ShellExecuteW",
+        ]
+        // libvcruntime: the C runtime goes into the program, so a friend's PC needs nothing installed.
+        windows: Link { libs: ["winhttp", "crypt32", "advapi32", "user32", "shell32", "libvcruntime"], ld_flags: ["-Wl,/SUBSYSTEM:WINDOWS"] }
+    }
+    windows: Windows { icon: "assets/watchsub.ico", product: "WatchSub", description: "Follower counts on a small dot display" }
+}
