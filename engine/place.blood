@@ -38,7 +38,7 @@ pub fn clean(typed: str) -> Option<str> {
     .Some(t)
 }
 
-/// The number a person typed for TikTok: "12,345" or "12345". `.None` if it is anything else.
+/// The number a person typed for TikTok instead of signing in: "12,345" or "12345". `.None` if it is anything else.
 pub fn typed_number(typed: str) -> Option<u64> {
     let t = typed.trim().replace(",", "").replace(" ", "")
     if t.is_empty() || t.len() > 12 { return .None }

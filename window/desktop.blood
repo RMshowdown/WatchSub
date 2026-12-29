@@ -71,8 +71,8 @@ pub fn today() -> i64 needs { Win } {
     d.year.to_i64() * 10_000 + d.month.to_i64() * 100 + d.day.to_i64()
 }
 
-/// The pages a person needs to connect. Nothing else is ever opened.
-@derive(Copy, Eq, Show) pub enum Link { Enable, NewKey, Apps, Token, TikTok }
+/// The pages a person needs to connect. Besides these only TikTok's page that asks for permission is ever opened.
+@derive(Copy, Eq, Show) pub enum Link { Enable, NewKey, Apps, Token, TikTok, TikTokApps }
 
 pub fn address(l: Link) -> str {
     match l {
@@ -81,12 +81,13 @@ pub fn address(l: Link) -> str {
         .Apps => "https://developers.facebook.com/apps/"
         .Token => "https://developers.facebook.com/tools/explorer/"
         .TikTok => "https://www.tiktok.com/profile"
+        .TikTokApps => "https://developers.tiktok.com/apps/"
     }
 }
 
 /// Opens the page in the person's own browser.
-pub fn browse(l: Link) needs { Win } {
-    let _ = Win.open(0, watchsub.win.wide("open"), watchsub.win.wide(address(l)), 0, 0, 1)
+pub fn browse(url: str) needs { Win } {
+    let _ = Win.open(0, watchsub.win.wide("open"), watchsub.win.wide(url), 0, 0, 1)
 }
 
 /// Lifts the running program's window above the others.

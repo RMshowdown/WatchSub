@@ -1,0 +1,161 @@
+/// TikTok from the sign-in to the reads, with a pretend platform and a disk in memory.
+/// The answers follow TikTok's documents; the refused client was seen for real on 29 Dec 2026, with status 200.
+namespace watchsub.desk
+
+const BACK: str = "http://127.0.0.1:5000/callback/"
+
+/// Refresh token n gives access token n + 1 and refresh token n + 1. A read also looks at the disk: the newest
+/// refresh token must be there already.
+layer Tok(move mode: str): watchsub.net.Net needs { std.sys.Fs, watchsub.secret.Crypt } {
+    fn send(ask: watchsub.net.Ask) -> watchsub.net.Reply fails { watchsub.net.Error } {
+        if mode == "nonet" { fail .NoNet }
+        if !(ask.host is .TikTok) || ask.path.contains("SECRET") { return tok("wrong_place") }
+        if ask.path == "/v2/oauth/token/" {
+            if !ask.form.contains("client_key=KEY&client_secret=SECRETapp") { return tok("invalid_client") }
+            if mode == "badclient" { return tok("invalid_client") }
+            if ask.form.contains("grant_type=authorization_code") {
+                if !ask.form.contains("code=c%2A1&code_verifier=ver&redirect_uri=http%3A%2F%2F127.0.0.1%3A5000%2Fcallback%2F") { return tok("invalid_request") }
+                return grant(1, "\"refresh_token\":\"SECRETr1\",", if mode == "noscope" { "user.info.basic" } else { "user.info.basic,user.info.stats" })
+            }
+            if mode == "refused" { return tok("invalid_grant") }
+            if mode == "busy" { return tok("temporarily_unavailable") }
+            for n in 1..5u64 {
+                if ask.form.contains("refresh_token=SECRETr$n&") { return grant(n + 1, if mode == "same" { "" } else { "\"refresh_token\":\"SECRETr${n + 1}\"," }, "user.info.basic,user.info.stats") }
+            }
+            return tok("invalid_grant")
+        }
+        if ask.path.ends_with("display_name") { return ok("{\"data\":{\"user\":{\"display_name\":\"Example\"}},\"error\":{\"code\":\"ok\",\"message\":\"\",\"log_id\":\"x\"}}") }
+        if mode == "dead" && ask.header.ends_with("SECRETa1") { return ok("{\"error\":{\"code\":\"access_token_invalid\",\"message\":\"\",\"log_id\":\"x\"}}") }
+        if mode == "limit" { return ok("{\"error\":{\"code\":\"rate_limit_exceeded\",\"message\":\"\",\"log_id\":\"x\"}}") }
+        let used = ask.header.replace("Authorization: Bearer SECRETa", "")
+        if watchsub.keep.load_key("d", .TikTok) is .Some(k) {
+            if mode != "same" && k.token != "SECRETr$used" { return tok("used_before_it_was_saved") }
+        }
+        ok("{\"data\":{\"user\":{\"follower_count\":240$used}},\"error\":{\"code\":\"ok\",\"message\":\"\",\"log_id\":\"x\"}}")
+    }
+}
+priv fn ok(t: str) -> watchsub.net.Reply { watchsub.net.Reply { status: 200, body: std.bytes.of_str(t) } }
+priv fn tok(word: str) -> watchsub.net.Reply { ok("{\"error\":\"$word\",\"error_description\":\"text\",\"log_id\":\"x\"}") }
+priv fn grant(n: u64, refresh: str, scopes: str) -> watchsub.net.Reply {
+    ok("{\"access_token\":\"SECRETa$n\",\"expires_in\":7200,\"open_id\":\"x\",$refresh\"refresh_expires_in\":15552000,\"scope\":\"$scopes\",\"token_type\":\"Bearer\"}")
+}
+
+priv fn join(mut d: Desk, mode: str, mut news: Vec<News>) needs { std.sys.Fs, watchsub.secret.Crypt } {
+    provide { Tok(mode.clone()) } { d.join("KEY", "SECRETapp", "c*1", "ver", BACK, 1_000, mut news) }
+}
+priv fn turn(mut d: Desk, mode: str, now: i64) -> str needs { std.sys.Fs, watchsub.secret.Crypt } {
+    let news: Vec<News> = []
+    provide { Tok(mode.clone()) } { d.turn(now, mut news) }
+    show(news)
+}
+priv fn token() -> str needs { std.sys.Fs, watchsub.secret.Crypt } { if watchsub.keep.load_key("d", .TikTok) is .Some(k) { k.token.clone() } else { "none" } }
+
+test "TikTok sign-in: every end in plain words, and a refusal leaves nothing behind" {
+    let cases: [(str, str); 6] = [
+        ("ok", "connected tiktok Example; count tiktok Number { n: 2401 }"), ("badclient", "refused tiktok WrongKey"), ("noscope", "refused tiktok NotAllowed"),
+        ("limit", "refused tiktok Limit"), ("nonet", "refused tiktok NoNet"), ("dead", "refused tiktok Expired"),
+    ]
+    for c in cases {
+        provide { std.sys.MemFs, watchsub.secret.Crypt } {
+            let d = Desk.new("d", watchsub.keep.State {}, 1_000)
+            let news: Vec<News> = []
+            join(mut d, c.0, mut news)
+            std.test.assert_eq(c.0, show(news), c.1)
+            assert d.state.tiktok.linked == (c.0 == "ok")
+            assert c.0 == "ok" || token() == "none"
+        }
+    }
+}
+
+test "TikTok reads: renewed only when needed, a new refresh token is on disk before it is used" {
+    provide { std.sys.MemFs, watchsub.secret.Crypt } {
+        let d = Desk.new("d", watchsub.keep.State {}, 1_000)
+        let news: Vec<News> = []
+        join(mut d, "ok", mut news)
+        assert d.next() == .Some(1_900) && token() == "SECRETr1"
+        std.test.assert_eq("not due", turn(mut d, "ok", 1_500), "")
+        std.test.assert_eq("same token", turn(mut d, "ok", 1_900), "count tiktok Number { n: 2401 }")
+        // Two hours are over: token 2 is fetched, saved, and only then used (`Tok` looks at the disk).
+        std.test.assert_eq("renewed", turn(mut d, "ok", 9_000), "count tiktok Number { n: 2402 }; rise 2401 2402")
+        assert token() == "SECRETr2"
+        // Taken back early by TikTok: renewed once, in the same read.
+        d.pass.access = "SECRETa1"
+        std.test.assert_eq("early end", turn(mut d, "dead", 9_900), "count tiktok Number { n: 2403 }; rise 2402 2403")
+        assert token() == "SECRETr3"
+        // An answer without a new refresh token: the old one stays.
+        std.test.assert_eq("no new one", turn(mut d, "same", 20_000), "count tiktok Number { n: 2404 }; rise 2403 2404")
+        assert token() == "SECRETr3"
+        let text = std.sys.Fs.read_text("d/state.json")?
+        assert text.contains("2404") && !text.contains("SECRET") && !text.contains("KEY")
+        assert !std.text.from_utf8_lossy(std.sys.Fs.read("d/tiktok.key")?).contains("SECRET")
+
+        // After a restart nothing but the refresh token is left, and that is enough.
+        let later = Desk.new("d", watchsub.keep.load("d"), 90_000)
+        std.test.assert_eq("restart", turn(mut later, "ok", 90_000), "count tiktok Number { n: 2404 }")
+        assert token() == "SECRETr4"
+    }
+}
+
+test "TikTok: a refused renewal asks to connect again, trouble on their side does not" {
+    provide { std.sys.MemFs, watchsub.secret.Crypt } {
+        let d = Desk.new("d", watchsub.keep.State {}, 1_000)
+        let news: Vec<News> = []
+        join(mut d, "ok", mut news)
+        std.test.assert_eq("busy", turn(mut d, "busy", 9_000), "count tiktok Failed { why: Strange }")
+        assert d.next() == .Some(9_900)
+        std.test.assert_eq("refused", turn(mut d, "refused", 9_900), "count tiktok Failed { why: Expired }")
+        assert d.next() == .Some(11_700)
+        std.test.assert_eq("key taken back", turn(mut d, "badclient", 11_700), "count tiktok Failed { why: Expired }")
+        assert d.state.tiktok.on && d.state.tiktok.count == 2_401 && d.state.tiktok.at == 1_000
+
+        news.clear()
+        provide { Tok("ok") } { d.take(.TikTok { typed: "5" }, 12_000, mut news); d.take(.Forget { place: .TikTok }, 12_000, mut news) }
+        std.test.assert_eq("disconnected", show(news), "refused tiktok Strange; forgotten tiktok")
+        assert !std.sys.Fs.exists("d/tiktok.key")? && d.pass.access.is_empty() && d.next() is .None
+        assert !std.sys.Fs.read_text("d/state.json")?.contains("Example")
+    }
+}
+
+test "TikTok: a refresh token that could not be saved is kept and saved at the next read" {
+    provide { std.sys.MemFs, watchsub.secret.Crypt } {
+        let d = Desk.new("d", watchsub.keep.State {}, 1_000)
+        let news: Vec<News> = []
+        join(mut d, "ok", mut news)
+        // As if the disk was full a moment ago: the token waits in memory.
+        d.pass.fresh = "SECRETr2"
+        d.pass.access = "SECRETa2"
+        std.test.assert_eq("saved late", turn(mut d, "ok", 1_900), "count tiktok Number { n: 2402 }; rise 2401 2402")
+        assert token() == "SECRETr2" && d.pass.fresh.is_empty()
+    }
+}
+
+test "a start without network: every place tries once more after a minute" {
+    provide { std.sys.MemFs, watchsub.secret.Crypt } {
+        let on = watchsub.keep.Last { on: true, known: true, count: 5, at: 1_000 }
+        let tiktok = on.clone()
+        tiktok.linked = true
+        for p in watchsub.place.ALL { watchsub.keep.save_key("d", p, watchsub.keep.Key { id: "1", token: "t", secret: "s" })? }
+        let d = Desk.new("d", watchsub.keep.State { facebook: on.clone(), youtube: on.clone(), tiktok }, 90_000)
+        let _ = turn(mut d, "nonet", 90_000)
+        for p in d.plans { assert p.next == 90_060 }
+        let _ = turn(mut d, "nonet", 90_060)
+        for p in d.plans { assert p.next == 90_960 }
+    }
+}
+
+test "a file from before TikTok could be read: all three places open as they were, and the typed number is never read" {
+    provide { std.sys.MemFs, watchsub.secret.Crypt } {
+        std.sys.Fs.make_dir_all("d")?
+        std.sys.write_text("d/state.json", "{\"version\":1,\"look\":{\"placed\":true,\"x\":70,\"y\":80,\"step\":3},\"every\":1800,\"day\":20261229,\"order\":[\"facebook\",\"youtube\",\"tiktok\"],\"facebook\":{\"on\":true,\"name\":\"Page\",\"known\":true,\"hidden\":false,\"count\":1234,\"at\":5000,\"top\":1000},\"youtube\":{\"on\":true,\"name\":\"@example\",\"known\":true,\"hidden\":false,\"count\":12300,\"at\":5000,\"top\":10000},\"tiktok\":{\"on\":true,\"name\":\"\",\"known\":true,\"hidden\":false,\"count\":842,\"at\":5000,\"top\":500}}")?
+        std.sys.Fs.write("d/youtube.key", watchsub.secret.lock(std.bytes.of_str("{\"id\":\"UC1\",\"token\":\"SECRETkey\"}"))?)?
+        let s = watchsub.keep.load("d")
+        assert s.look.step == 3 && s.every == 1_800 && s.day == 20261229
+        assert s.facebook.count == 1_234 && s.youtube.count == 12_300 && s.tiktok.count == 842 && s.tiktok.on && !s.tiktok.linked
+        assert watchsub.keep.load_key("d", .YouTube) is .Some(k) && k.id == "UC1" && k.token == "SECRETkey"
+        s.facebook.on = false
+        s.youtube.on = false
+        let d = Desk.new("d", move s, 900_000)
+        assert d.next() is .None
+        std.test.assert_eq("typed", turn(mut d, "ok", 900_000), "")
+    }
+}

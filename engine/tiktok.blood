@@ -1,0 +1,132 @@
+/// TikTok's own API: from a sign-in in the browser to a token that renews itself, then one number per read.
+/// An access token lives about 2 hours, a refresh token 180 days, and every renewal hands out a new refresh token
+/// that ends the old one.
+/// https://developers.tiktok.com/doc/login-kit-desktop
+/// https://developers.tiktok.com/doc/oauth-user-access-token-management
+/// https://developers.tiktok.com/doc/tiktok-api-v2-get-user-info
+namespace watchsub.tiktok
+
+/// All it may do: the public name, and the counts. Nothing that posts.
+const BASIC: str = "user.info.basic"
+pub const STATS: str = "user.info.stats"
+
+/// What a sign-in or a renewal gives. No `Show` on purpose: both tokens are secrets.
+pub struct Grant {
+    access: str
+    seconds: i64        // how long `access` lives
+    refresh: str        // empty if none came
+    scopes: str
+}
+@derive(Copy) pub struct Refused { why: watchsub.place.Why }
+
+/// The page where the person allows it.
+pub fn page(client_key: str, state: str, verifier: str, back: str) -> str {
+    let url = "https://www.tiktok.com/v2/auth/authorize/?response_type=code&code_challenge_method=S256"
+    add(mut url, "client_key", client_key)
+    add(mut url, "scope", "$BASIC,$STATS")
+    add(mut url, "redirect_uri", back)
+    add(mut url, "state", state)
+    // TikTok wants the hash as hex, not as base64.
+    add(mut url, "code_challenge", std.enc.hex_32(std.crypto.sha256(std.bytes.of_str(verifier))))
+    url
+}
+
+/// Trades the code from the browser for the first tokens.
+pub fn trade(client_key: str, secret: str, code: str, verifier: str, back: str) -> Grant needs { watchsub.net.Net } fails { Refused } {
+    let form = "grant_type=authorization_code"
+    add(mut form, "code", code)
+    add(mut form, "code_verifier", verifier)
+    add(mut form, "redirect_uri", back)
+    tokens(client_key, secret, move form)?
+}
+
+/// Trades the refresh token for new ones. The answer's refresh token must be kept before anything else is done.
+pub fn renew(client_key: str, secret: str, refresh: str) -> Grant needs { watchsub.net.Net } fails { Refused } {
+    let form = "grant_type=refresh_token"
+    add(mut form, "refresh_token", refresh)
+    tokens(client_key, secret, move form)?
+}
+
+pub fn followers(access: str) -> u64 needs { watchsub.net.Net } fails { Refused } {
+    let raw = user("follower_count", access)?
+    let doc = std.json.Doc.parse_bytes(raw) catch { std.json.Bad { .. } => fail Refused { why: .Strange } }
+    if doc.root().get("data") is .Some(d) {
+        if d.get("user") is .Some(u) {
+            if u.get("follower_count") is .Some(v) { if v.as_u64() is .Some(n) { return n } }
+        }
+    }
+    fail Refused { why: .Strange }
+}
+
+/// The public name, or "" if it cannot be read: the number matters more.
+pub fn name(access: str) -> str needs { watchsub.net.Net } {
+    let raw = user("display_name", access) catch { Refused { .. } => return "" }
+    let doc = std.json.Doc.parse_bytes(raw) catch { std.json.Bad { .. } => return "" }
+    if doc.root().get("data") is .Some(d) {
+        if d.get("user") is .Some(u) {
+            if u.get("display_name") is .Some(v) { return v.as_str() ?? "" }
+        }
+    }
+    ""
+}
+
+priv fn add(mut to: str, key: str, value: str) {
+    to.push("&")
+    to.push(key)
+    to.push("=")
+    std.enc.push_percent(mut to, value, .Component)
+}
+
+priv fn tokens(client_key: str, secret: str, move form: str) -> Grant needs { watchsub.net.Net } fails { Refused } {
+    add(mut form, "client_key", client_key)
+    add(mut form, "client_secret", secret)
+    let ask = watchsub.net.Ask { host: .TikTok, path: "/v2/oauth/token/", form: move form }
+    defer watchsub.win.wipe(mut ask.form)
+    let body = talk(ask)?
+    defer watchsub.win.wipe_bytes(mut body)
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => fail Refused { why: .Strange } }
+    let root = doc.root()
+    let access = if root.get("access_token") is .Some(v) { v.as_str() ?? "" } else { "" }
+    if watchsub.place.clean(access) is .None { fail Refused { why: .Strange } }
+    Grant {
+        access
+        seconds: (if root.get("expires_in") is .Some(v) { v.as_u64() ?? 0 } else { 0 }).to_i64()
+        refresh: if root.get("refresh_token") is .Some(v) { v.as_str() ?? "" } else { "" }
+        scopes: if root.get("scope") is .Some(v) { v.as_str() ?? "" } else { "" }
+    }
+}
+
+priv fn user(field: str, access: str) -> Vec<u8> needs { watchsub.net.Net } fails { Refused } {
+    let ask = watchsub.net.Ask { host: .TikTok, path: "/v2/user/info/?fields=$field", header: "Authorization: Bearer $access" }
+    defer watchsub.win.wipe(mut ask.header)
+    talk(ask)?
+}
+
+/// Sends, and gives the body of a good answer. TikTok sends some refusals with status 200 (seen on 29 Dec 2026),
+/// so the body decides, not the status.
+priv fn talk(ask: watchsub.net.Ask) -> Vec<u8> needs { watchsub.net.Net } fails { Refused } {
+    let reply = watchsub.net.Net.send(ask) catch {
+        watchsub.net.Error.NoNet => fail Refused { why: .NoNet }
+        watchsub.net.Error.TooBig => fail Refused { why: .Strange }
+    }
+    if refusal(reply.body) is .Some(why) { fail Refused { why } }
+    if reply.status != 200 { fail Refused { why: .Strange } }
+    move reply.body
+}
+
+/// TikTok's code words; its free text is never used. The sign-in side sends a word, the reading side an object.
+/// https://developers.tiktok.com/doc/oauth-error-handling
+/// https://developers.tiktok.com/doc/tiktok-api-v2-error-handling
+pub fn refusal(body: [u8]) -> Option<watchsub.place.Why> {
+    let doc = std.json.Doc.parse_bytes(body) catch { std.json.Bad { .. } => return .Some(.Strange) }
+    let .Some(error) = doc.root().get("error") else { return .None }
+    let word = if error.get("code") is .Some(v) { v.as_str() ?? "" } else { error.as_str() ?? "" }
+    match word {
+        "ok" => .None
+        "invalid_client" | "unauthorized_client" => .Some(.WrongKey)
+        "invalid_grant" | "access_denied" | "access_token_invalid" => .Some(.Expired)
+        "scope_not_authorized" | "scope_permission_missed" => .Some(.NotAllowed)
+        "rate_limit_exceeded" => .Some(.Limit)
+        _ => .Some(.Strange)
+    }
+}

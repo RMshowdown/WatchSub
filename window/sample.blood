@@ -2,6 +2,8 @@
 /// its own folder and its own registry key. For pictures, for tests, and for a look before connecting anything.
 ///   = up   - down   t next place   o old number
 /// Pasting a key that contains "bad", "off", "none" or "nonet" shows that refusal; anything else connects.
+/// TikTok is never opened: the browser goes straight back to this program, as if the person had pressed "allow".
+/// With "deny" in the client key they refused, and with "wait" nobody presses anything.
 namespace watchsub.window
 
 pub const PLAY_KEYS: [u32; 4] = [61, 45, 116, 111]
@@ -39,6 +41,12 @@ pub layer Pretend: watchsub.net.Net needs { std.sys.Clock } {
             if has(ask, "none") { return reply(200, r#"{"kind":"youtube#channelListResponse"}"#) }
             return reply(200, r#"{"kind":"youtube#channelListResponse","items":[{"id":"UCsample","snippet":{"title":"@ช่องตัวอย่าง"},"statistics":{"subscriberCount":"12300","hiddenSubscriberCount":false}}]}"#)
         }
+        if ask.host is .TikTok {
+            if has(ask, "bad") { return reply(200, r#"{"error":"invalid_client"}"#) }
+            if ask.path.contains("follower_count") { return reply(200, r#"{"data":{"user":{"follower_count":2468}},"error":{"code":"ok"}}"#) }
+            if ask.path.contains("display_name") { return reply(200, r#"{"data":{"user":{"display_name":"ช่องตัวอย่าง"}},"error":{"code":"ok"}}"#) }
+            return reply(200, r#"{"access_token":"sample","expires_in":7200,"refresh_token":"sample","scope":"user.info.basic,user.info.stats"}"#)
+        }
         if ask.path.contains("access_token") && !ask.form.is_empty() {
             if ask.form.contains("client_secret=bad") { return reply(400, r#"{"error":{"code":1}}"#) }
             if has(ask, "bad") { return reply(400, r#"{"error":{"code":190}}"#) }
@@ -50,6 +58,16 @@ pub layer Pretend: watchsub.net.Net needs { std.sys.Clock } {
         }
         reply(200, r#"{"followers_count":1234}"#)
     }
+}
+
+/// Where TikTok's page would send the browser, "" for nowhere.
+fn allowed_at_once(url: str) -> str {
+    let query = (url.split_once("?") catch { std.NotFound {} => return "" }).after
+    let key = std.url.query_param(query, "client_key") catch { std.NotFound {} | std.Malformed { .. } => return "" }
+    let back = std.url.query_param(query, "redirect_uri") catch { std.NotFound {} | std.Malformed { .. } => return "" }
+    let state = std.url.query_param(query, "state") catch { std.NotFound {} | std.Malformed { .. } => return "" }
+    if key.contains("wait") { return "" }
+    "$back?${if key.contains("deny") { "error=access_denied" } else { "code=sample" }}&state=$state"
 }
 
 fn has(ask: watchsub.net.Ask, word: str) -> bool { ask.header.contains(word) || ask.form.contains(word) }

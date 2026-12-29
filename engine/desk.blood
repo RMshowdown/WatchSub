@@ -9,6 +9,8 @@ pub enum Order {
     Facebook { app_id: str, app_secret: str, user_token: str }  // answered by Pages or Refused
     PickPage { id: str }                                        // one of the last Pages; answered by Connected or Refused
     TikTok { typed: str }                                       // answered by Connected or Refused
+    SignIn { key: str, secret: str }                            // answered by Browse, then Connected or Refused; the engine runs it
+    StopSignIn                                                  // the person left: no answer
     Forget { place: watchsub.place.Place }                      // answered by Forgotten or NotSaved
     Look { look: watchsub.keep.Look }
     Every { seconds: i64 }                                      // one of `clock.CHOICES`
@@ -21,7 +23,10 @@ pub struct PageChoice { id: str, name: str }
 
 /// What the window hears.
 pub enum News {
-    Connected { place: watchsub.place.Place, name: str }
+    /// `typed`: a number typed by hand, not an account that is read.
+    Connected { place: watchsub.place.Place, name: str, typed: bool }
+    /// The page where TikTok asks the person. To be opened in the browser at once, and kept nowhere.
+    Browse { url: str }
     Refused { place: watchsub.place.Place, why: watchsub.place.Why }
     Pages { list: Vec<PageChoice> }
     /// After every read, good or not. `Failed`: keep showing the last number.
@@ -36,48 +41,55 @@ pub enum News {
 pub struct Desk {
     dir: str
     state: watchsub.keep.State
-    priv facebook: watchsub.clock.Plan
-    priv youtube: watchsub.clock.Plan
+    /// In the order of `place.ALL`.
+    priv plans: Vec<watchsub.clock.Plan>
+    /// TikTok's tokens while the program runs.
+    pass: Pass = Pass {}
     /// Pages waiting for a choice. Emptied by the choice, by Forget and by Stop.
     priv choices: Vec<watchsub.facebook.Page> = []
 }
 
 pub fn Desk.new(move dir: str, move state: watchsub.keep.State, now: i64) -> Desk {
-    let facebook = watchsub.clock.first(state.facebook.at, now, state.every)
-    let youtube = watchsub.clock.first(state.youtube.at, now, state.every)
-    Desk { dir, state, facebook, youtube }
+    let plans: Vec<watchsub.clock.Plan> = []
+    for p in watchsub.place.ALL { plans.push(watchsub.clock.first(watchsub.keep.last(state, p).at, now, state.every)) }
+    Desk { dir, state, plans }
+}
+
+/// True if this place is read by itself: connected, and not a typed number.
+fn Desk.reads(d: Desk, p: watchsub.place.Place) -> bool {
+    let l = watchsub.keep.last(d.state, p)
+    l.on && (p != .TikTok || l.linked)
+}
+
+/// The next read of this place is one full pause away.
+fn Desk.read_now(mut d: Desk, p: watchsub.place.Place, now: i64) {
+    for i in 0..d.plans.len() { if watchsub.place.ALL[i] == p { d.plans[i] = watchsub.clock.good(now, d.state.every) } }
 }
 
 /// The next moment something is due, or `.None` if no account is connected.
 pub fn Desk.next(d: Desk) -> Option<i64> {
-    match (d.state.facebook.on, d.state.youtube.on) {
-        (true, true) => .Some(std.num.min(d.facebook.next, d.youtube.next))
-        (true, false) => .Some(d.facebook.next)
-        (false, true) => .Some(d.youtube.next)
-        (false, false) => .None
+    let soonest: Option<i64> = .None
+    for i in 0..d.plans.len() {
+        if d.reads(watchsub.place.ALL[i]) { soonest = .Some(std.num.min(soonest ?? d.plans[i].next, d.plans[i].next)) }
     }
+    soonest
 }
 
 /// After the PC slept: whatever is overdue is read once, a little later, when the network is back.
 pub fn Desk.woke(mut d: Desk, now: i64) {
     let later = now + watchsub.clock.SETTLE
-    if d.facebook.next < later { d.facebook.next = later }
-    if d.youtube.next < later { d.youtube.next = later }
+    for p in mut d.plans { if p.next < later { p.next = later } }
 }
 
 /// Reads every place that is due.
 pub fn Desk.turn(mut d: Desk, now: i64, mut news: Vec<News>) needs { watchsub.net.Net, std.sys.Fs, watchsub.secret.Crypt } {
-    d.facebook = watchsub.clock.sane(d.facebook, now, d.state.every)
-    d.youtube = watchsub.clock.sane(d.youtube, now, d.state.every)
-    if d.state.facebook.on && watchsub.clock.due(d.facebook, now) {
-        let answer = read_facebook(d.dir)
-        d.facebook = after(answer, d.facebook, now, d.state.every)
-        note(mut d, .Facebook, answer, now, mut news)
-    }
-    if d.state.youtube.on && watchsub.clock.due(d.youtube, now) {
-        let answer = read_youtube(d.dir)
-        d.youtube = after(answer, d.youtube, now, d.state.every)
-        note(mut d, .YouTube, answer, now, mut news)
+    for i in 0..d.plans.len() {
+        let place = watchsub.place.ALL[i]
+        d.plans[i] = watchsub.clock.sane(d.plans[i], now, d.state.every)
+        if !d.reads(place) || !watchsub.clock.due(d.plans[i], now) { continue }
+        let answer = match place { .Facebook => read_facebook(d.dir), .YouTube => read_youtube(d.dir), .TikTok => read_tiktok(mut d, now, mut news) }
+        d.plans[i] = after(answer, d.plans[i], now, d.state.every)
+        note(mut d, place, answer, now, mut news)
     }
 }
 
@@ -95,18 +107,23 @@ pub fn Desk.take(mut d: Desk, move order: Order, now: i64, mut news: Vec<News>) 
         }
         .PickPage { id } => pick(mut d, id, now, mut news)
         .TikTok { typed } => {
-            if watchsub.place.typed_number(typed) is .Some(n) {
+            // A signed-in account is disconnected first, so its key never stays behind.
+            let typed_one: Option<u64> = if d.state.tiktok.linked { .None } else { watchsub.place.typed_number(typed) }
+            if typed_one is .Some(n) {
                 if !d.state.tiktok.on {
                     d.state.tiktok = watchsub.keep.Last { on: true }
-                    news.push(.Connected { place: .TikTok, name: "" })
+                    news.push(.Connected { place: .TikTok, name: "", typed: true })
                 }
                 note(mut d, .TikTok, .Number { n }, now, mut news)
             } else {
                 news.push(.Refused { place: .TikTok, why: .Strange })
             }
         }
+        .SignIn { secret, .. } => watchsub.win.wipe(mut secret)
+        .StopSignIn => {}
         .Forget { place } => {
             if place is .Facebook { drop_choices(mut d) }
+            if place is .TikTok { d.pass.wipe() }
             let gone = try { watchsub.keep.drop_key(d.dir, place)?; true } catch { watchsub.keep.Error.NotSaved => false }
             // while its key is still on disk the place stays connected, so its number goes on being read
             if !gone { news.push(.NotSaved); return }
@@ -117,8 +134,9 @@ pub fn Desk.take(mut d: Desk, move order: Order, now: i64, mut news: Vec<News>) 
         .Look { look } => { d.state.look = look; save(d, mut news) }
         .Every { seconds } => {
             d.state.every = watchsub.clock.allowed(seconds)
-            d.facebook = watchsub.clock.changed(d.facebook, d.state.facebook.at, now, d.state.every)
-            d.youtube = watchsub.clock.changed(d.youtube, d.state.youtube.at, now, d.state.every)
+            for i in 0..d.plans.len() {
+                d.plans[i] = watchsub.clock.changed(d.plans[i], watchsub.keep.last(d.state, watchsub.place.ALL[i]).at, now, d.state.every)
+            }
             save(d, mut news)
         }
         .Mark { place, top, day } => {
@@ -129,7 +147,7 @@ pub fn Desk.take(mut d: Desk, move order: Order, now: i64, mut news: Vec<News>) 
             save(d, mut news)
         }
         .Sort { order } => { d.state.order = move order; save(d, mut news) }
-        .Stop => drop_choices(mut d)
+        .Stop => { drop_choices(mut d); d.pass.wipe() }
     }
 }
 
@@ -167,7 +185,7 @@ priv fn connect_youtube(mut d: Desk, typed: str, key: str, now: i64, mut news: V
     if found.count is .Failed { why } { watchsub.win.wipe(mut good); news.push(.Refused { place, why }); return }
     connected(mut d, place, watchsub.keep.Key { id: found.id, token: move good }, found.title, mut news)
     if d.state.youtube.on {
-        d.youtube = watchsub.clock.good(now, d.state.every)
+        d.read_now(place, now)
         note(mut d, place, found.count, now, mut news)
     }
 }
@@ -200,26 +218,30 @@ priv fn pick(mut d: Desk, id: str, now: i64, mut news: Vec<News>) needs { watchs
     drop_choices(mut d)
     connected(mut d, place, move key, name, mut news)
     if d.state.facebook.on {
-        d.facebook = watchsub.clock.good(now, d.state.every)
+        d.read_now(place, now)
         note(mut d, place, answer, now, mut news)
     }
 }
 
 /// Keeps the secret of a new account. The old number goes: another account's number is not a rise.
-priv fn connected(mut d: Desk, place: watchsub.place.Place, move key: watchsub.keep.Key, name: str, mut news: Vec<News>) needs { std.sys.Fs, watchsub.secret.Crypt } {
+fn connected(mut d: Desk, place: watchsub.place.Place, move key: watchsub.keep.Key, name: str, mut news: Vec<News>) needs { std.sys.Fs, watchsub.secret.Crypt } {
     let kept = try { watchsub.keep.save_key(d.dir, place, key)?; true } catch { watchsub.keep.Error.NotSaved => false }
     watchsub.win.wipe(mut key.token)
+    watchsub.win.wipe(mut key.secret)
     if !kept { news.push(.NotSaved); return }
-    watchsub.keep.set_last(mut d.state, place, watchsub.keep.Last { on: true, name: name.clone() })
-    news.push(.Connected { place, name: name.clone() })
+    watchsub.keep.set_last(mut d.state, place, watchsub.keep.Last { on: true, name: name.clone(), linked: place == .TikTok })
+    news.push(.Connected { place, name: name.clone(), typed: false })
 }
 
 /// Keeps a good answer and tells the window.
-priv fn note(mut d: Desk, place: watchsub.place.Place, answer: watchsub.place.Answer, now: i64, mut news: Vec<News>) needs { std.sys.Fs } {
+fn note(mut d: Desk, place: watchsub.place.Place, answer: watchsub.place.Answer, now: i64, mut news: Vec<News>) needs { std.sys.Fs } {
     news.push(.Count { place, answer, at: now })
     if answer is .Failed { .. } { return }
     let was = watchsub.keep.last(d.state, place).clone()
-    let now_it_is = watchsub.keep.Last { on: true, name: was.name.clone(), known: true, hidden: answer is .Hidden, count: was.count, at: now, top: was.top }
+    let now_it_is = was.to_owned()
+    now_it_is.known = true
+    now_it_is.hidden = answer is .Hidden
+    now_it_is.at = now
     if answer is .Number { n } {
         if was.known && !was.hidden && n > was.count { news.push(.Rise { place, old: was.count, new: n }) }
         now_it_is.count = n

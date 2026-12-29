@@ -1,10 +1,10 @@
-/// The only way out to the internet: HTTPS to two fixed hosts through Windows' own WinHTTP.
+/// The only way out to the internet: HTTPS to three fixed hosts through Windows' own WinHTTP.
 /// No redirects, no cookies, no stored sign-ins, a time limit and a size limit.
 /// Errors carry no text, so no address, key or answer can end up in a message.
 namespace watchsub.net
 
 /// Every host this program may talk to.
-@derive(Copy, Eq, Show) pub enum Host { YouTube, Facebook }
+@derive(Copy, Eq, Show) pub enum Host { YouTube, Facebook, TikTok }
 @derive(Copy) pub enum Error { NoNet, TooBig }
 
 /// One request. `header` is a whole "Name: value" line or empty; a `form` makes it a POST.
@@ -43,7 +43,7 @@ const COOKIES_REDIRECTS_LOGINS: u32 = 7
 const STATUS_AS_NUMBER: u32 = 0x2000_0013
 
 pub fn address(h: Host) -> str {
-    match h { .YouTube => "youtube.googleapis.com", .Facebook => "graph.facebook.com" }
+    match h { .YouTube => "youtube.googleapis.com", .Facebook => "graph.facebook.com", .TikTok => "open.tiktokapis.com" }
 }
 
 pub layer Net.Live: Net needs { Http } {

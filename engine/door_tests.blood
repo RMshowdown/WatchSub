@@ -1,0 +1,81 @@
+/// The listener with real connections on this PC.
+namespace watchsub.door
+
+priv fn knock(d: Door, text: str) -> std.os.Fd from {} needs { std.sys.Net } {
+    loop {
+        let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(d.port), .None) catch { std.sys.IoError { .. } => continue }
+        std.sys.Net.send(fd, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => () }
+        return move fd
+    }
+}
+priv fn get(path: str) -> str { "GET $path HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n" }
+
+/// Looks for up to a second, like the engine does, and tells the answer.
+priv fn wait(mut d: Door) -> str needs { std.sys.Net, std.sys.Clock } {
+    for _i in 0..50 {
+        match d.look(1_000) { .Nobody => std.time.sleep(std.time.millis(5)), .Code { code } => return "code $code", .Denied => return "denied", .Late => return "late" }
+    }
+    "nobody"
+}
+priv fn heard(move fd: std.os.Fd) -> str needs { std.sys.Net } {
+    let b = std.bytes.Bytes.new()
+    while (std.sys.Net.recv_upto(fd, mut b, 4_096) catch { std.sys.IoError { .. } => 0 }) > 0 {}
+    std.sys.Net.close_quiet(move fd)
+    std.text.from_utf8_lossy(b.view_of())
+}
+priv fn open_still(port: u16) -> bool needs { std.sys.Net } {
+    let fd = std.sys.Net.connect(std.sys.SocketAddr.localhost(port), .None) catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.close_quiet(move fd)
+    true
+}
+
+test "junk, a wrong state and silent visitors are passed over; the right answer gets in and shuts the door" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let d = Door.open("STATE", 0)?
+        let silent = knock(d, "")
+        let half = knock(d, "GET /callback/?state=STATE")
+        let junk: [str; 7] = [
+            get("/callback/?code=x&state=WRONG"), get("/callback/?code=x"), get("/callback/"), get("/?code=x&state=STATE"), get("/favicon.ico"),
+            "POST /callback/?code=x&state=STATE HTTP/1.1\r\n\r\n", "\0\u{1}\r\n\r\n",
+        ]
+        for j in junk {
+            let fd = knock(d, j)
+            std.test.assert_eq(j, wait(mut d), "nobody")
+            assert heard(move fd).starts_with("HTTP/1.1 404")
+        }
+        let long = knock(d, "A".repeat(20_000))
+        std.test.assert_eq("long", wait(mut d), "nobody")
+        std.sys.Net.close_quiet(move long)
+        let good = knock(d, get("/callback/?code=c%2A1%21x&scopes=a%2Cb&state=STATE"))
+        std.test.assert_eq("good", wait(mut d), "code c*1!x")
+        assert !open_still(d.port)
+        d.close("ต่อแล้ว")
+        let page = heard(move good)
+        assert page.starts_with("HTTP/1.1 200") && page.contains("ต่อแล้ว") && !page.contains("c*1")
+        assert heard(move silent).is_empty()
+        assert heard(move half).is_empty()
+    }
+}
+
+test "refused in the browser" {
+    provide { std.sys.Net.Live, std.sys.Clock.Live } {
+        let d = Door.open("STATE", 0)?
+        let fd = knock(d, get("/callback/?error=access_denied&error_description=x&state=STATE"))
+        std.test.assert_eq("denied", wait(mut d), "denied")
+        d.close("x")
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+test "the door shuts after three minutes, and when it is closed" {
+    provide { std.sys.Net.Live } {
+        let d = Door.open("STATE", 7)?
+        assert d.look(OPEN_NS + 6) is .Nobody && open_still(d.port)
+        assert d.look(OPEN_NS + 7) is .Late && !open_still(d.port)
+        d.close()
+        let e = Door.open("STATE", 0)?
+        let port = e.port
+        e.close()
+        assert !open_still(port)
+    }
+}

@@ -5,7 +5,8 @@ priv fn show(news: Vec<News>) -> str {
     let out: Vec<str> = []
     for n in news {
         out.push(match n {
-            .Connected { place, name } => "connected ${watchsub.place.name(place)} $name"
+            .Browse { .. } => "browse"
+            .Connected { place, name, .. } => "connected ${watchsub.place.name(place)} $name"
             .Refused { place, why } => "refused ${watchsub.place.name(place)} $why"
             .Pages { list } => "pages ${list.len()} ${list[0].name}"
             .Count { place, answer, .. } => "count ${watchsub.place.name(place)} $answer"

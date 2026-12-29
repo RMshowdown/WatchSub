@@ -8,6 +8,7 @@ pub struct Options {
     marks: bool = true
     pace: u64 = 1
     log: bool = false       // tells how many pictures were drawn
+    pasted: str = ""        // tests: this instead of the clipboard, which belongs to the person
 }
 
 /// Where a drag began.
@@ -88,6 +89,7 @@ fn on(mut s: S, mut g: Grip, key: str, move m: Msg, mut c: ui.Cmds<Msg>) needs {
         }
         .Go => s.go()
         .Edit => s.edit()
+        .LinkUp => s.link_up()
         .Forget => s.forget()
         .Pick { i } => s.pick(i)
         .Play { key: k } => s.play_key(k)
@@ -143,11 +145,16 @@ pub fn run(o: Options) -> u8
         if s.paste is .Some(h) {
             s.paste = .None
             let text = ""
-            r.with_window(ui.app.MAIN) { mut w => text = w.clipboard_read() ?? "" }
+            if o.pasted.is_empty() { r.with_window(ui.app.MAIN) { mut w => text = w.clipboard_read() ?? "" } } else { text = o.pasted.clone() }
             s.pasted(h, move text)
             again = true
         }
-        if s.link is .Some(l) { s.link = .None; browse(l) }
+        if s.link is .Some(l) { s.link = .None; browse(address(l)) }
+        if !s.visit.is_empty() {
+            let url = if s.sample { allowed_at_once(s.visit) } else { s.visit.clone() }
+            s.visit = ""
+            if o.log { std.sys.Stdio.eprintln("visit=$url") } else if !url.is_empty() { browse(url) }
+        }
         let heard = false
         while e.news() is .Some(n) {
             if !heard { refresh(mut s) }

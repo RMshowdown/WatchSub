@@ -14,7 +14,7 @@ pub enum Msg {
     Paste { held: Held }
     PasteNext
     Type { typed: Typed, text: str }
-    Go, Edit, Forget
+    Go, Edit, LinkUp, Forget
     Pick { i: u64 }
     Play { key: u32 }
 }

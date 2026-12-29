@@ -2,6 +2,7 @@
 ///   state.json     window place, size step, order, and the last numbers with their times. Readable, no secrets.
 ///   facebook.key   the Page's id and token, encrypted by Windows
 ///   youtube.key    the channel's id and API key, encrypted by Windows
+///   tiktok.key     the app's client key and secret and the refresh token, encrypted by Windows
 /// A broken file is the same as no file: the program starts fresh.
 namespace watchsub.keep
 
@@ -16,6 +17,7 @@ namespace watchsub.keep
     hidden: bool = false    // the channel hides its number
     count: u64 = 0
     at: i64 = 0             // when it was read, seconds since 1970
+    linked: bool = false    // TikTok only: signed in, so it is read; a typed number never is
     top: u64 = 0            // the highest round number already dealt with
 }
 
@@ -30,8 +32,8 @@ namespace watchsub.keep
     tiktok: Last = Last {}
 }
 
-/// No `Show` on purpose: `token` is a secret.
-@derive(std.Json) pub struct Key { id: str, token: str }
+/// No `Show` on purpose: `token` and `secret` are secrets. Only TikTok has a `secret`.
+@derive(std.Json) pub struct Key { id: str, token: str, secret: str = "" }
 
 @derive(Copy) pub enum Error { NotSaved }
 
@@ -86,8 +88,13 @@ pub fn drop_key(dir: str, p: watchsub.place.Place) needs { std.sys.Fs } fails { 
 pub fn sweep(dir: str) needs { std.sys.Fs } {
     let all = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => return }
     for e in all {
-        let ours = e.name.contains("state.json") || e.name.contains("facebook.key") || e.name.contains("youtube.key")
-        let whole = e.name == "state.json" || e.name == "facebook.key" || e.name == "youtube.key"
+        let ours = e.name.contains("state.json")
+        let whole = e.name == "state.json"
+        for p in watchsub.place.ALL {
+            let key = "${watchsub.place.name(p)}.key"
+            ours = ours || e.name.contains(key)
+            whole = whole || e.name == key
+        }
         if ours && !whole { std.sys.Fs.remove(std.path.join(dir, e.name)) catch { std.sys.IoError { .. } => () } }
     }
 }

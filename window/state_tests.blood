@@ -64,7 +64,7 @@ test "secrets leave the fields when the page is left, on success, and the wrong 
     assert s.form.key.is_empty() && s.form.channel == "@sample" && !s.ready()
     s.pasted(.Key, "AIzaSample")
     s.go()
-    s.hear(.Connected { place: .YouTube, name: "x" })
+    s.hear(.Connected { place: .YouTube, name: "x", typed: false })
     assert s.form.key.is_empty() && s.step is .Done && s.at == 1
     s.open(.Connect { place: .Facebook })
     s.step = .Empty
@@ -95,4 +95,71 @@ test "disconnecting needs two presses, and the face goes on to the next place" {
     assert s.orders.len() == 1
     s.hear(.Forgotten { place: .YouTube })
     assert s.at == 2 && s.page == .Settings && !s.spots[1].on
+}
+
+test "TikTok: from the pasted keys to the browser and back, and leaving the page ends it" {
+    let s = fresh()
+    s.spots[0] = Spot {}
+    s.open(.Connect { place: .TikTok })
+    assert !s.ready() && s.empty_field() == .Some(.Key)
+    s.pasted(.Key, "SECRETkey")
+    s.pasted(.Secret, "SECRETapp")
+    s.go()
+    assert s.orders.len() == 1 && s.orders[0] is .SignIn { .. } && s.step is .Checking
+    s.hear(.Browse { url: "u" })
+    assert s.step is .Allow && s.visit == "u" && s.dash_at == 0
+    s.hear(.Refused { place: .TikTok, why: .NotAllowed })
+    assert s.step is .Bad { .. } && s.ready()
+    s.go()
+    s.hear(.Browse { url: "u" })
+    s.go()
+    assert s.orders.len() == 3
+    s.hear(.Browse { url: "u" })
+    s.back()
+    assert s.orders.len() == 4 && s.orders[3] is .StopSignIn && s.waiting is .None && s.form.key.is_empty() && s.page == .Settings
+    s.visit = ""
+    s.hear(.Browse { url: "u" })
+    assert s.visit.is_empty()
+
+    s.open(.Connect { place: .TikTok })
+    s.pasted(.Key, "SECRETkey")
+    s.pasted(.Secret, "SECRETapp")
+    s.go()
+    s.hear(.Browse { url: "u" })
+    s.hear(.Connected { place: .TikTok, name: "x", typed: false })
+    s.hear(number(.TikTok, 240))
+    assert s.step is .Done && s.form.secret.is_empty() && !s.spots[0].typed && s.orders.len() == 5
+}
+
+test "TikTok by hand stays: it is typed, changed, never old, and signing in is one press away" {
+    let s = fresh()
+    assert s.spots[0].typed
+    s.spots[0].at = 1_000 - 100_000
+    s.spots[0].missed = 9
+    assert !s.still(0, 842).grey
+    s.open(.Connect { place: .TikTok })
+    assert s.by_hand && s.form.count == "842"
+    s.form.count = "900"
+    s.go()
+    s.hear(number(.TikTok, 900))
+    assert s.step is .Done && s.spots[0].count == 900
+    s.edit()
+    s.link_up()
+    assert !s.by_hand && s.empty_field() == .Some(.Key)
+    // Signed in, it grows old like the others, and an ended sign-in opens the form again.
+    s.hear(.Connected { place: .TikTok, name: "x", typed: false })
+    s.hear(number(.TikTok, 240))
+    for _i in 0..2 { s.hear(.Count { place: .TikTok, answer: .Failed { why: .Expired }, at: 1_000 }) }
+    s.wall = 1_000 + 10_800
+    assert s.still(0, 240).grey
+    s.back()
+    s.open(.Connect { place: .TikTok })
+    assert s.step == .Bad { why: .Expired }
+}
+
+test "sample mode sends the browser straight back" {
+    let url = watchsub.tiktok.page("wx", "S", "v", "http://127.0.0.1:5/callback/")
+    std.test.assert_eq("page", url, "https://www.tiktok.com/v2/auth/authorize/?response_type=code&code_challenge_method=S256&client_key=wx&scope=user.info.basic%2Cuser.info.stats&redirect_uri=http%3A%2F%2F127.0.0.1%3A5%2Fcallback%2F&state=S&code_challenge=4c94485e0c21ae6c41ce1dfe7b6bfaceea5ab68e40a2476f50208e526f506080")
+    std.test.assert_eq("back", allowed_at_once(url), "http://127.0.0.1:5/callback/?code=sample&state=S")
+    std.test.assert_eq("no", allowed_at_once(url.replace("wx", "deny")), "http://127.0.0.1:5/callback/?error=access_denied&state=S")
 }

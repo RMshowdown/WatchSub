@@ -215,6 +215,8 @@ fn ending(s: S, mut v: ui.View<Msg>, i: u64, left: Side, right: Main) {
             .None => ("", SOFT, .Shut)
             .Quit => (QUIT, SOFT, .Quit)
             .Edit => (EDIT, SOFT, .Edit)
+            .ByHand => (BY_HAND, SOFT, .Edit)
+            .LinkUp => (LINK_UP, SOFT, .LinkUp)
             .Forget => if s.sure { (SURE, 0xff5b5b, .Forget) } else { (FORGET, SOFT, .Forget) }
         }
         if !t.is_empty() {

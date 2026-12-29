@@ -1,0 +1,68 @@
+/// One TikTok sign-in, from the press to the answer from the browser. Lives on the engine's thread.
+namespace watchsub.engine
+
+/// How often the door is looked at while it is open, in ms.
+const LOOK_MS: u32 = 100
+
+linear struct SignIn {
+    door: watchsub.door.Door
+    key: str
+    secret: str
+    verifier: str
+}
+
+/// Opens the door and tells the window which page to open.
+fn SignIn.start(key: str, secret: str, mut news: Vec<watchsub.desk.News>) -> Option<SignIn> needs { std.sys.Net, std.sys.Random, std.sys.Clock } {
+    let place: watchsub.place.Place = .TikTok
+    let .Some(good_key) = watchsub.place.clean(key) else { news.push(.Refused { place, why: .WrongKey }); return .None }
+    let .Some(good_secret) = watchsub.place.clean(secret) else { news.push(.Refused { place, why: .WrongKey }); return .None }
+    let state = random() ?? ""
+    let verifier = random() ?? ""
+    if state.is_empty() || verifier.is_empty() { news.push(.Refused { place, why: .Strange }); return .None }
+    match try watchsub.door.Door.open(state, std.sys.Clock.now()) {
+        .Err(_) => { news.push(.Refused { place, why: .Strange }); .None }
+        .Ok(door) => {
+            news.push(.Browse { url: watchsub.tiktok.page(good_key, state, verifier, door.back()) })
+            .Some(SignIn { door: move door, key: good_key, secret: good_secret, verifier })
+        }
+    }
+}
+
+/// Looks once, and gives the sign-in back while it is still going on.
+fn SignIn.turn(move old: Option<SignIn>, mut desk: watchsub.desk.Desk, mut news: Vec<watchsub.desk.News>) -> Option<SignIn>
+    needs { watchsub.net.Net, watchsub.secret.Crypt, std.sys.Fs, std.sys.Net, std.sys.Clock }
+{
+    let .Some(s) = move old else { return .None }
+    if !SignIn.look(mut s, mut desk, mut news) { return .Some(move s) }
+    SignIn.end(move s, watchsub.window.browser_line(news))
+    .None
+}
+
+/// Ends a sign-in that has no answer yet, if there is one.
+fn SignIn.stop(move old: Option<SignIn>) needs { std.sys.Net } { if move old is .Some(s) { SignIn.end(move s, "") } }
+
+/// True when this sign-in is over; the news then says how it went.
+priv fn SignIn.look(mut s: SignIn, mut desk: watchsub.desk.Desk, mut news: Vec<watchsub.desk.News>) -> bool
+    needs { watchsub.net.Net, watchsub.secret.Crypt, std.sys.Fs, std.sys.Net, std.sys.Clock }
+{
+    match s.door.look(std.sys.Clock.now()) {
+        .Nobody => return false
+        .Denied | .Late => news.push(.Refused { place: .TikTok, why: .NotAllowed })
+        .Code { code } => {
+            desk.join(s.key, s.secret, code, s.verifier, s.door.back(), watchsub.win.now(), mut news)
+            watchsub.win.wipe(mut code)
+        }
+    }
+    true
+}
+
+/// Shuts the door. `line` is what the browser shows, if it is still waiting for an answer.
+priv fn SignIn.end(move s: SignIn, line: str) needs { std.sys.Net } {
+    let SignIn { door, secret, verifier, .. } = move s
+    door.close(line)
+    watchsub.win.wipe(mut secret)
+    watchsub.win.wipe(mut verifier)
+}
+
+/// 32 random bytes as 64 hex letters.
+priv fn random() -> str needs { std.sys.Random } fails { std.os.Errno } { std.text.to_hex(std.sys.Random.bytes(32)?) }

@@ -1,0 +1,79 @@
+/// The part of the desk that is only TikTok's: tokens that run out and renew themselves.
+namespace watchsub.desk
+
+/// Renewed this long before it runs out, in seconds.
+const EARLY: i64 = 120
+
+/// The tokens held in memory. No `Show` on purpose: both are secrets.
+struct Pass {
+    access: str = ""
+    until: i64 = 0
+    fresh: str = ""     // a new refresh token that is not on disk yet
+}
+
+fn Pass.wipe(mut p: Pass) {
+    watchsub.win.wipe(mut p.access)
+    watchsub.win.wipe(mut p.fresh)
+    p.until = 0
+}
+
+fn Pass.take(mut p: Pass, g: watchsub.tiktok.Grant, now: i64) {
+    p.wipe()
+    p.access = g.access.clone()
+    p.until = now + std.num.clamp(g.seconds, 0, 86_400) - EARLY
+}
+
+/// The person allowed it in the browser: trades the code, reads the number, keeps the account.
+fn Desk.join(mut d: Desk, client_key: str, secret: str, code: str, verifier: str, back: str, now: i64, mut news: Vec<News>)
+    needs { watchsub.net.Net, std.sys.Fs, watchsub.secret.Crypt }
+{
+    let place: watchsub.place.Place = .TikTok
+    let g = watchsub.tiktok.trade(client_key, secret, code, verifier, back) catch { watchsub.tiktok.Refused { why } => { news.push(.Refused { place, why }); return } }
+    defer { watchsub.win.wipe(mut g.access); watchsub.win.wipe(mut g.refresh) }
+    // The person can leave out single permissions on TikTok's page.
+    if !g.scopes.contains(watchsub.tiktok.STATS) { news.push(.Refused { place, why: .NotAllowed }); return }
+    if watchsub.place.clean(g.refresh) is .None { news.push(.Refused { place, why: .Strange }); return }
+    let n = watchsub.tiktok.followers(g.access) catch { watchsub.tiktok.Refused { why } => { news.push(.Refused { place, why }); return } }
+    let name = watchsub.tiktok.name(g.access)
+    let before = news.len()
+    connected(mut d, place, watchsub.keep.Key { id: client_key.clone(), token: g.refresh.clone(), secret: secret.clone() }, name, mut news)
+    if news[before] is .NotSaved { return }
+    d.pass.take(g, now)
+    d.read_now(place, now)
+    note(mut d, place, .Number { n }, now, mut news)
+}
+
+fn read_tiktok(mut d: Desk, now: i64, mut news: Vec<News>) -> watchsub.place.Answer needs { watchsub.net.Net, std.sys.Fs, watchsub.secret.Crypt } {
+    let .Some(k) = watchsub.keep.load_key(d.dir, .TikTok) else { return .Failed { why: .Expired } }
+    defer { watchsub.win.wipe(mut k.token); watchsub.win.wipe(mut k.secret) }
+    // A token TikTok no longer takes, although its time is not up, is renewed once.
+    for _try in 0..2 {
+        if !keep_fresh(mut d, mut k) { news.push(.NotSaved); return .Failed { why: .Strange } }
+        if d.pass.access.is_empty() || now >= d.pass.until {
+            let g = watchsub.tiktok.renew(k.id, k.secret, k.token) catch { watchsub.tiktok.Refused { why } => {
+                let over = why is .WrongKey || why is .NotAllowed
+                return .Failed { why: if over { .Expired } else { why } }
+            } }
+            d.pass.take(g, now)
+            if g.refresh != k.token && watchsub.place.clean(g.refresh) is .Some(t) { d.pass.fresh = t }
+            watchsub.win.wipe(mut g.access)
+            watchsub.win.wipe(mut g.refresh)
+            // On disk before the new access token is used: the old refresh token is dead already.
+            if !keep_fresh(mut d, mut k) { news.push(.NotSaved); return .Failed { why: .Strange } }
+        }
+        let why = try { return .Number { n: watchsub.tiktok.followers(d.pass.access)? } } catch { watchsub.tiktok.Refused { why } => why }
+        if !(why is .Expired) { return .Failed { why } }
+        watchsub.win.wipe(mut d.pass.access)
+    }
+    .Failed { why: .Expired }
+}
+
+/// Puts a new refresh token on disk. If that fails it stays in memory, and the next read tries again.
+priv fn keep_fresh(mut d: Desk, mut k: watchsub.keep.Key) -> bool needs { std.sys.Fs, watchsub.secret.Crypt } {
+    if d.pass.fresh.is_empty() { return true }
+    watchsub.win.wipe(mut k.token)
+    k.token = d.pass.fresh.clone()
+    watchsub.keep.save_key(d.dir, .TikTok, k) catch { watchsub.keep.Error.NotSaved => return false }
+    watchsub.win.wipe(mut d.pass.fresh)
+    true
+}

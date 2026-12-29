@@ -2,8 +2,8 @@
 namespace watchsub.window
 
 @derive(Copy, Eq, Show) pub enum Page { Shut, Settings, Connect { place: watchsub.place.Place } }
-/// How far connecting has come.
-@derive(Copy, Eq, Show) pub enum Step { Empty, Checking, Bad { why: watchsub.place.Why }, Pick, Done }
+/// How far connecting has come. `Allow`: TikTok is asking the person in the browser.
+@derive(Copy, Eq, Show) pub enum Step { Empty, Checking, Allow, Bad { why: watchsub.place.Why }, Pick, Done }
 /// Secrets are only pasted, never shown.
 @derive(Copy, Eq, Show) pub enum Held { Key, Secret, Token }
 @derive(Copy, Eq, Show) pub enum Typed { Channel, AppId, Count }
@@ -21,6 +21,8 @@ pub struct Form {
 /// One place as the window sees it.
 pub struct Spot {
     on: bool = false
+    typed: bool = false // a number typed by hand: never read, never old
+    expired: bool = false // the sign-in ran out: only connecting again helps
     name: str = ""
     known: bool = false
     count: u64 = 0      // the last number read
@@ -38,6 +40,7 @@ pub struct S {
     page: Page = .Shut
     step: Step = .Empty
     form: Form = Form {}
+    by_hand: bool = false                   // TikTok's page: typing the number instead of signing in
     pages: Vec<watchsub.desk.PageChoice> = []
     waiting: Option<watchsub.place.Place> = .None
     sure: bool = false                      // "disconnect" was pressed once
@@ -75,6 +78,7 @@ pub struct S {
     /// For the loop: orders to the engine, a page to open, a field to paste into.
     orders: Vec<watchsub.desk.Order> = []
     link: Option<Link> = .None
+    visit: str = ""                         // TikTok's page that asks the person
     paste: Option<Held> = .None
 }
 
@@ -92,7 +96,7 @@ pub fn S.from_file(move mascot: watchsub.mascot.Mascot, f: watchsub.keep.State) 
     let spots: Vec<Spot> = []
     for p in watchsub.face.PLACES {
         let l = watchsub.keep.last(f, p)
-        spots.push(Spot { on: l.on, name: l.name.clone(), known: l.known && !l.hidden, count: l.count, shown: l.count, at: l.at, top: l.top })
+        spots.push(Spot { on: l.on, typed: p == .TikTok && !l.linked, name: l.name.clone(), known: l.known && !l.hidden, count: l.count, shown: l.count, at: l.at, top: l.top })
     }
     let s = S { mascot, spots, every: f.every, day: f.day, size: f.look.step, x: f.look.x.to_f32(), y: f.look.y.to_f32() }
     if s.any() { if !s.spots[0].on { s.at = s.next_place() } } else { s.page = .Settings }
@@ -117,7 +121,7 @@ fn S.still(s: S, i: u64, n: u64) -> watchsub.face.Still {
     let full_up = s.day != 0 && s.day == s.today
     let place = watchsub.face.PLACES[i]
     if !spot.on || !spot.known { return watchsub.face.Still { place, text: "---", grey: true, sits: full_up, hat: full_up } }
-    let old = place != .TikTok && watchsub.clock.old(spot.at, spot.missed, s.wall)
+    let old = !spot.typed && watchsub.clock.old(spot.at, spot.missed, s.wall)
     watchsub.face.Still { place, text: watchsub.short.short(n), grey: old, sits: old || full_up, hat: full_up }
 }
 
@@ -265,9 +269,12 @@ pub fn S.open(mut s: S, page: Page) {
     s.full = false
     s.full_at = 0
     if page is .Connect { place } {
+        let spot = s.spots[index(place)]
         s.film = .None
         s.film_at = 0
-        s.step = if s.waiting == .Some(place) { .Checking } else if s.spots[index(place)].on { .Done } else { .Empty }
+        s.by_hand = false
+        if place == .TikTok && spot.on && spot.typed { s.edit(); return }
+        s.step = if place == .TikTok && spot.expired { .Bad { why: .Expired } } else if s.waiting == .Some(place) { .Checking } else if s.spots[index(place)].on { .Done } else { .Empty }
         if s.step is .Checking { s.start_dashes() }
     } else if s.film is .None { s.film_at = 0 }
 }
@@ -288,8 +295,13 @@ pub fn S.next_dash(mut s: S) {
     s.dash_at = if s.step is .Checking && s.page is .Connect { .. } && s.dash < DASHES && !s.calm { s.after(DASH_MS) } else { 0 }
 }
 
-/// Overwrites everything that was typed or pasted.
+/// Overwrites everything that was typed or pasted. A TikTok sign-in ends with the page it began on.
 pub fn S.clear_form(mut s: S) {
+    if s.waiting == .Some(.TikTok) {
+        s.orders.push(.StopSignIn)
+        s.waiting = .None
+        s.step = .Empty
+    }
     watchsub.win.wipe(mut s.form.key)
     watchsub.win.wipe(mut s.form.secret)
     watchsub.win.wipe(mut s.form.token)
@@ -314,7 +326,7 @@ pub fn S.empty_field(s: S) -> Option<Held> {
     match place {
         .YouTube => .Some(.Key)
         .Facebook => .Some(if s.form.secret.is_empty() { .Secret } else { .Token })
-        .TikTok => .None
+        .TikTok => if s.by_hand { .None } else { .Some(if s.form.key.is_empty() { .Key } else { .Secret }) }
     }
 }
 
@@ -322,7 +334,7 @@ pub fn S.empty_field(s: S) -> Option<Held> {
 pub fn S.ready(s: S) -> bool {
     let .Connect { place } = s.page else { return false }
     match place {
-        .TikTok => !s.form.count.trim().is_empty()
+        .TikTok => if s.by_hand { !s.form.count.trim().is_empty() } else { !s.form.key.is_empty() && !s.form.secret.is_empty() }
         .YouTube => !s.form.key.is_empty() && watchsub.youtube.filter(s.form.channel) is .Some(_)
         .Facebook => !s.form.app_id.trim().is_empty() && !s.form.secret.is_empty() && !s.form.token.is_empty()
     }
@@ -332,7 +344,9 @@ pub fn S.go(mut s: S) {
     let .Connect { place } = s.page else { return }
     if !s.ready() || s.step is .Checking || s.step is .Done || s.step is .Pick { return }
     match place {
-        .TikTok => {
+        .TikTok => if !s.by_hand {
+            s.orders.push(.SignIn { key: s.form.key.clone(), secret: s.form.secret.clone() })
+        } else {
             if watchsub.place.typed_number(s.form.count) is .None { s.step = .Bad { why: .Strange }; return }
             s.orders.push(.TikTok { typed: s.form.count.clone() })
         }
@@ -355,10 +369,19 @@ pub fn S.pick(mut s: S, i: u64) {
     s.check(.Facebook)
 }
 
-/// TikTok: the number is changed by hand.
+/// TikTok: the number is typed by hand.
 pub fn S.edit(mut s: S) {
+    s.clear_form()
     s.step = .Empty
-    s.form.count = "${s.spots[0].count}"
+    s.by_hand = true
+    if s.spots[0].on { s.form.count = "${s.spots[0].count}" }
+}
+
+/// TikTok: signing in after all.
+pub fn S.link_up(mut s: S) {
+    s.clear_form()
+    s.step = .Empty
+    s.by_hand = false
 }
 
 /// Needs two presses.
@@ -377,8 +400,13 @@ pub fn S.set_every(mut s: S, seconds: i64) {
 
 pub fn S.hear(mut s: S, n: watchsub.desk.News) {
     match n {
-        .Connected { place, name } => {
-            s.spots[index(place)] = Spot { on: true, name: name.clone() }
+        .Browse { url } => if s.waiting == .Some(.TikTok) && s.on_page(.TikTok) {
+            s.step = .Allow
+            s.dash_at = 0
+            s.visit = url.clone()
+        }
+        .Connected { place, name, typed } => {
+            s.spots[index(place)] = Spot { on: true, name: name.clone(), typed }
             s.connected(place)
         }
         .Count { place, answer, at } => {
@@ -391,11 +419,12 @@ pub fn S.hear(mut s: S, n: watchsub.desk.News) {
                     s.spots[i].count = n
                     s.spots[i].at = at
                     s.spots[i].missed = 0
+                    s.spots[i].expired = false
                 }
                 .Hidden => { s.spots[i].known = false; s.spots[i].missed = 0 }
-                .Failed { .. } => s.spots[i].missed += 1
+                .Failed { why } => { s.spots[i].missed += 1; s.spots[i].expired = why is .Expired }
             }
-            if place == .TikTok && s.waiting == .Some(place) { s.connected(place) }
+            if s.spots[i].typed && s.waiting == .Some(place) { s.connected(place) }
         }
         .Refused { place, why } => if s.waiting == .Some(place) {
             s.waiting = .None
@@ -418,7 +447,7 @@ pub fn S.hear(mut s: S, n: watchsub.desk.News) {
         }
         .NotSaved => {
             s.unsaved = true
-            if s.waiting is .Some(_) { s.waiting = .None; if s.step is .Checking { s.step = .Empty } }
+            if s.waiting is .Some(_) { s.waiting = .None; if s.step is .Checking || s.step is .Allow { s.step = .Empty } }
         }
         .Rise { .. } => {}
     }

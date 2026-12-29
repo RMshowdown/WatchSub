@@ -40,7 +40,7 @@ linear struct Kit {
 /// Starts the engine. Call it on the window's thread: that thread is nudged when there is news,
 /// which ends its wait for messages, so it needs no timer to look for them.
 pub fn Engine.start(move dir: str, move state: watchsub.keep.State) -> Engine
-    needs { watchsub.net.Net, watchsub.secret.Crypt, Wait, std.sys.Fs, std.sys.Clock, std.sys.Threads }
+    needs { watchsub.net.Net, watchsub.secret.Crypt, Wait, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock, std.sys.Threads }
     fails { Error }
 {
     let bell = Wait.event(0, 0, 0, 0)
@@ -94,28 +94,36 @@ pub fn Engine.stop(move e: Engine) needs { Wait, std.sys.Clock } {
     let _ = Wait.close(bell)
 }
 
-priv fn run(move k: Kit) needs { watchsub.net.Net, watchsub.secret.Crypt, Wait, std.sys.Fs, std.sys.Clock } {
+priv fn run(move k: Kit) needs { watchsub.net.Net, watchsub.secret.Crypt, Wait, std.sys.Fs, std.sys.Net, std.sys.Random, std.sys.Clock } {
     let Kit { desk, orders, news, bell, window } = move k
     let timer = Wait.timer(0, 0, 0)
     watchsub.keep.sweep(desk.dir)
     let going = true
+    let signing: Option<SignIn> = .None
     while going {
         let out: Vec<watchsub.desk.News> = []
         while orders.try_recv() is .Ok(o) {
             if o is .Stop { going = false }
+            if o is .Stop || o is .StopSignIn || o is .SignIn { .. } {
+                SignIn.stop(move signing)
+                signing = if o is .SignIn { key, secret } { SignIn.start(key, secret, mut out) } else { .None }
+            }
             desk.take(move o, watchsub.win.now(), mut out)
             tell(news, window, mut out)
         }
         if !going { break }
+        signing = SignIn.turn(move signing, mut desk, mut out)
+        tell(news, window, mut out)
         desk.turn(watchsub.win.now(), mut out)
         tell(news, window, mut out)
         let next = desk.next()
-        wait(timer, bell, next)
+        wait(timer, bell, next, if signing is .Some(_) { LOOK_MS } else { FOREVER })
         if next is .Some(t) {
             let now = watchsub.win.now()
             if watchsub.clock.slept(t, now) { desk.woke(now) }
         }
     }
+    SignIn.stop(move signing)
     if timer != 0 { Wait.close(timer) }
     std.sync.Channel.release(move orders)
     std.sync.Sink.release(move news)
@@ -128,14 +136,14 @@ priv fn tell(news: std.sync.Sink<watchsub.desk.News>, window: u32, mut out: Vec<
     let _ = Wait.nudge(window, 0, 0, 0)
 }
 
-/// Sleeps until `next` or the bell. The timer holds a time of day, so it is also right after the PC slept;
+/// Sleeps until `next` or the bell, at most `most` ms. The timer holds a time of day, so it is also right after the PC slept;
 /// the plain time limit beside it covers a clock that was set back.
-priv fn wait(timer: u64, bell: u64, next: Option<i64>) needs { Wait, std.sys.Clock } {
-    let .Some(at) = next else { Wait.any(1, [bell], 0, FOREVER); return }
+priv fn wait(timer: u64, bell: u64, next: Option<i64>, most: u32) needs { Wait, std.sys.Clock } {
+    let .Some(at) = next else { Wait.any(1, [bell], 0, most); return }
     let left = std.num.clamp(at - watchsub.win.now(), 0, watchsub.clock.LONGEST)
     if left == 0 { return }
     let due = (at + WINDOWS_EPOCH) * 10_000_000
-    let limit = (left * 1000 + 500).to_u32()
+    let limit = std.num.min((left * 1000 + 500).to_u32(), most)
     let _ = if timer != 0 && Wait.arm(timer, mut due, 0, 0, 0, 0) != 0 {
         Wait.any(2, [bell, timer], 0, limit)
     } else {

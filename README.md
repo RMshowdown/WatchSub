@@ -62,13 +62,20 @@ Checking every 15 minutes uses 96 of the 10,000 free units YouTube gives you eac
 
 **TikTok**
 
-Type the number yourself. TikTok gives follower counts only to registered developer apps, so there is no automatic reading yet.
+TikTok gives follower counts only to registered developer apps. If you have one, WatchSub reads the number by itself:
+
+1. In [your TikTok app](https://developers.tiktok.com/apps/), add Login Kit for Desktop with the redirect URI `http://127.0.0.1:*/callback/` and the scopes `user.info.basic` and `user.info.stats`. A sandbox app is enough for your own account.
+2. Paste the Client key and Client secret, press the button, and allow it in the browser.
+
+No app? Type the number yourself; it stays until you change it.
 
 ## Your keys stay yours
 
 - Keys are encrypted by Windows (DPAPI) for your Windows user. The file is useless on another PC.
 - The Facebook App secret and user token are used once and never saved. Only the Page token is kept.
-- WatchSub itself contacts two addresses: `youtube.googleapis.com` and `graph.facebook.com`. Links to help pages open in your browser, and only when you click them.
+- For TikTok the Client key, the Client secret and a refresh token are kept, because the sign-in has to renew itself.
+- WatchSub itself contacts three addresses: `youtube.googleapis.com`, `graph.facebook.com` and `open.tiktokapis.com`. Help pages and TikTok's sign-in page open in your browser, and only when you press a button.
+- While you sign in to TikTok, and for three minutes at most, WatchSub listens on your own PC (`127.0.0.1`) for the browser's answer. Nothing outside your PC can reach it.
 - No analytics, no update check, no log file.
 - Everything it saves is in `%LOCALAPPDATA%\WatchSub`. Disconnecting an account deletes its key.
 

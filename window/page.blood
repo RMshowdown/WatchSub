@@ -2,7 +2,7 @@
 /// Every Thai line of the program is in this file.
 namespace watchsub.window
 
-pub enum Side { None, Quit, Forget, Edit }
+pub enum Side { None, Quit, Forget, Edit, ByHand, LinkUp }
 pub enum Main { Close, Go { label: str }, Wait }
 
 pub enum Kind {
@@ -36,6 +36,8 @@ pub const QUIT: str = "ปิดโปรแกรม"
 pub const DONE: str = "เสร็จแล้ว"
 pub const WAIT: str = "กำลังเช็ก"
 pub const EDIT: str = "แก้เลข"
+pub const BY_HAND: str = "หรือใส่เลขเอง"
+pub const LINK_UP: str = "ต่อช่อง"
 pub const FORGET: str = "เลิกต่อ"
 pub const SURE: str = "กดอีกทีเพื่อเลิกต่อ"
 pub const AUTO: str = "เปิดพร้อม Windows"
@@ -44,6 +46,7 @@ pub const SIZE: str = "ขนาด"
 pub const PASTE: str = "กดเพื่อวาง"
 pub const AGAIN: str = "วางใหม่"
 const PERMISSIONS: str = "ติ๊ก pages_show_list กับ pages_read_engagement"
+const CONNECTED: str = "ต่อแล้ว"
 const UNSAVED: str = "เซฟลงเครื่องไม่ได้ ลองใหม่อีกที"
 
 pub fn on_off(on: bool) -> str { if on { "เปิด" } else { "ปิด" } }
@@ -55,14 +58,31 @@ pub fn pause(seconds: i64) -> str {
 /// The right end of a place's row, and true if it asks to connect.
 pub fn value(s: S, p: watchsub.place.Place) -> (str, bool) {
     let spot = s.spots[index(p)]
-    if !spot.on { return (match p { .TikTok => "ใส่เลขเอง", .YouTube => "ต่อช่อง", .Facebook => "ต่อเพจ" }, true) }
-    if p == .TikTok { return (EDIT, false) }
+    if !spot.on { return (match p { .TikTok | .YouTube => LINK_UP, .Facebook => "ต่อเพจ" }, true) }
+    if spot.typed { return (EDIT, false) }
     if spot.known && watchsub.clock.old(spot.at, spot.missed, s.wall) { return ("เลขเมื่อ ${(s.wall - spot.at) / 3600} ชม.ก่อน", false) }
-    (spot.name.clone(), false)
+    (called(spot), false)
+}
+
+/// The public name; TikTok may not have told it.
+fn called(spot: Spot) -> str { if spot.name.is_empty() { CONNECTED } else { spot.name.clone() } }
+
+/// What the browser shows at the end of a TikTok sign-in.
+pub fn browser_line(news: Vec<watchsub.desk.News>) -> str {
+    for n in news {
+        match n {
+            .Connected { .. } => return "ต่อแล้ว ปิดหน้านี้ได้เลย"
+            .Refused { place, why } => return reason(place, why)
+            .NotSaved => return UNSAVED
+            _ => {}
+        }
+    }
+    ""
 }
 
 /// The line for a refusal.
 fn reason(p: watchsub.place.Place, why: watchsub.place.Why) -> str {
+    if p == .TikTok && (why is .Expired || why is .NotAllowed) { return "ยังไม่ได้อนุญาต ลองใหม่อีกที" }
     match why {
         .NoNet => "ต่อเน็ตไม่ได้ ลองใหม่อีกที"
         .Limit | .Strange => "ตอนนี้อีกฝั่งไม่ตอบ ลองใหม่ทีหลังนะ"
@@ -103,8 +123,10 @@ pub fn S.items(s: S, page: Page) -> Vec<Item> {
             } else {
                 s.form_items(mut out, place)
                 if s.unsaved { out.push(say(UNSAVED, true)) }
-                let label = if place == .TikTok { "ใช้เลขนี้" } else { "ต่อเลย" }
-                out.push(end(.None, if s.step is .Checking { .Wait } else { .Go { label } }))
+                let label = if s.by_hand { "ใช้เลขนี้" } else { "ต่อเลย" }
+                let left: Side = if place != .TikTok || s.step is .Checking { .None }
+                    else if s.by_hand { .LinkUp } else if s.spots[0].on && !s.spots[0].typed { .Forget } else { .ByHand }
+                out.push(end(left, if s.step is .Checking { .Wait } else { .Go { label } }))
             }
         }
     }
@@ -113,8 +135,8 @@ pub fn S.items(s: S, page: Page) -> Vec<Item> {
 
 fn S.done_items(s: S, mut out: Vec<Item>, place: watchsub.place.Place) {
     let spot = s.spots[index(place)]
-    let hand = place == .TikTok
-    let text = if hand { "ใช้เลขนี้แล้ว" } else { "ต่อแล้ว" }
+    let hand = spot.typed
+    let text = if hand { "ใช้เลขนี้แล้ว" } else { CONNECTED }
     let value = if hand { watchsub.short.full(spot.count) } else { spot.name.clone() }
     out.push(Item { kind: .Ok { text, value }, above: 12.0, high: 20.0, below: 6.0 })
     out.push(say(if hand { "เลขเปลี่ยนเมื่อไหร่ กลับมาแก้ตรงนี้ได้" } else { "รหัสเก็บไว้ในเครื่องนี้เครื่องเดียว" }, false))
@@ -131,7 +153,15 @@ fn S.form_items(s: S, mut out: Vec<Item>, place: watchsub.place.Place) {
     let line = if why is .Some(w) { reason(place, w) } else { "" }
     let elsewhere = why is .Some(_) && !wrong && !expired && !missing && !not_allowed
     match place {
-        .TikTok => {
+        .TikTok => if !s.by_hand {
+            out.push(step("1. เปิดแอปของเรา ก๊อป 2 ค่านี้มา", .Some(.TikTokApps), "ไปหน้าแอป"))
+            out.push(paste(.Key, "Client key", wrong))
+            out.push(paste(.Secret, "Client secret", wrong))
+            if wrong { out.push(say(line, true)) }
+            out.push(step("2. ล็อกอิน TikTok แล้วกดอนุญาต", .None, ""))
+            if s.step is .Allow { out.push(say("รอกดอนุญาตในเบราว์เซอร์อยู่", false)) }
+            if expired || not_allowed { out.push(say(line, true)) }
+        } else {
             out.push(step("ดูจำนวนคนตามที่หน้าโปรไฟล์", .Some(.TikTok), "เปิด TikTok"))
             out.push(type_in(.Count, "คนตามตอนนี้", why is .Some(_)))
             if why is .Some(_) { out.push(say("ใส่เป็นตัวเลขอย่างเดียวนะ", true)) }

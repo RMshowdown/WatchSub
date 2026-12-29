@@ -1,0 +1,133 @@
+/// The way back from the browser: a listener on this PC only (127.0.0.1, any free port), open only while signing in.
+/// It takes GET /callback/ with the right state and nothing else. It never waits: the engine looks in between its sleeps.
+namespace watchsub.door
+
+/// Longest the person may take, in ns.
+pub const OPEN_NS: u64 = 180_000_000_000
+/// Longest one visitor may take to say what it wants, in ns. Browsers also open connections they never use.
+const VISIT_NS: u64 = 5_000_000_000
+/// Longest request that is read, in bytes, and most visitors at a time.
+const LONGEST: u64 = 8_192
+const CROWD: u64 = 16
+
+linear struct Visitor { fd: std.os.Fd, said: std.bytes.Bytes, until: u64 }
+
+pub linear struct Door {
+    priv listener: Option<std.os.Fd>        // gone as soon as there is an answer
+    priv visitors: Vec<Visitor>             // after the answer: only the browser that brought it
+    priv state: str
+    priv until: u64
+    port: u16
+}
+
+@derive(Copy) pub enum Error { Shut }
+
+/// No `Show` on purpose: the code is a secret.
+pub enum Knock { Nobody, Code { code: str }, Denied, Late }
+
+pub fn Door.open(state: str, now: u64) -> Door needs { std.sys.Net } fails { Error } {
+    // Without `reuse_addr` no other program can listen on the same port beside us.
+    let options = std.sys.ListenOptions { reuse_addr: false, backlog: 16 }
+    let fd = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), options) catch { std.sys.IoError { .. } => fail .Shut }
+    let port = try { std.sys.Net.set_nonblocking(fd, true)?; std.sys.Net.local_port(fd)? } catch { std.sys.IoError { .. } => 0u16 }
+    if port == 0 { std.sys.Net.close_quiet(move fd); fail .Shut }
+    Door { listener: .Some(move fd), visitors: Vec.new_linear<Visitor>(), state: state.clone(), until: now + OPEN_NS, port }
+}
+
+pub fn Door.back(d: Door) -> str { "http://127.0.0.1:${d.port}/callback/" }
+
+/// Lets in who is waiting and hears what they say. After an answer the listener is closed.
+pub fn Door.look(mut d: Door, now: u64) -> Knock needs { std.sys.Net } {
+    if now >= d.until { shut(mut d); return .Late }
+    let_in(mut d, now)
+    let answer: Knock = .Nobody
+    let stay = Vec.new_linear<Visitor>()
+    let all = std.mem.replace(mut d.visitors, Vec.new_linear<Visitor>())
+    while true {
+        let v = all.pop_linear() catch { std.NotFound {} => break }
+        let gone = !hear(mut v)
+        let whole = v.said.len() > LONGEST || ends(v.said.view_of())
+        if !(answer is .Nobody) || gone { leave(move v); continue }
+        if !whole {
+            if now >= v.until { leave(move v) } else { stay.push_linear(move v) }
+            continue
+        }
+        answer = if v.said.len() > LONGEST { .Nobody } else { asked(v.said, d.state) }
+        if answer is .Nobody { say(v.fd, "404 Not Found", ""); leave(move v); continue }
+        std.Vec.drain_with(move std.mem.replace(mut stay, Vec.new_linear<Visitor>())) { move o => leave(move o) }
+        stay.push_linear(move v)
+    }
+    std.Vec.drain_with(move all) { move v => leave(move v) }
+    std.Vec.drain_with(move std.mem.replace(mut d.visitors, move stay)) { move v => leave(move v) }
+    if !(answer is .Nobody) { if d.listener.take() is .Some(fd) { std.sys.Net.close_quiet(move fd) } }
+    answer
+}
+
+/// Shows the browser one line, if one is waiting for it, and closes everything.
+pub fn Door.close(move d: Door, line: str = "") needs { std.sys.Net } {
+    if d.listener is .None && !line.is_empty() {
+        for v in d.visitors { say(v.fd, "200 OK", line) }
+    }
+    shut(mut d)
+    let Door { listener, visitors, .. } = move d
+    if move listener is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    std.Vec.drain_with(move visitors) { move v => leave(move v) }
+}
+
+priv fn shut(mut d: Door) needs { std.sys.Net } {
+    if d.listener.take() is .Some(fd) { std.sys.Net.close_quiet(move fd) }
+    let all = std.mem.replace(mut d.visitors, Vec.new_linear<Visitor>())
+    std.Vec.drain_with(move all) { move v => leave(move v) }
+}
+
+priv fn let_in(mut d: Door, now: u64) needs { std.sys.Net } {
+    while d.visitors.len() < CROWD {
+        let .Some(l) = d.listener else { return }
+        let fd = std.sys.Net.accept_nonblocking(l) catch { std.sys.IoError { .. } => return }
+        d.visitors.push_linear(Visitor { fd: move fd, said: std.bytes.Bytes.new(), until: now + VISIT_NS })
+    }
+}
+
+/// Reads what has come so far. False if the visitor is gone.
+priv fn hear(mut v: Visitor) -> bool needs { std.sys.Net } {
+    while v.said.len() <= LONGEST {
+        let n = std.sys.Net.recv_upto(v.fd, mut v.said, 2_048) catch { std.sys.IoError { kind, .. } => return kind is .WouldBlock }
+        if n == 0 { return false }
+    }
+    true
+}
+
+priv fn ends(said: [u8]) -> bool {
+    let n = said.len()
+    n >= 4 && said[n - 4] == 13 && said[n - 3] == 10 && said[n - 2] == 13 && said[n - 1] == 10
+}
+
+/// What a whole request asks for: only our own page with our own state counts.
+priv fn asked(said: std.bytes.Bytes, state: str) -> Knock {
+    let text = said.to_str() catch { std.Malformed { .. } => return .Nobody }
+    let first = text.split_once("\r\n") catch { std.NotFound {} => return .Nobody }
+    if !first.before.starts_with("GET /callback/?") || !first.before.ends_with(" HTTP/1.1") { return .Nobody }
+    let query = first.before[15..first.before.len() - 9]
+    if !std.crypto.ct_eq(std.bytes.of_str(part(query, "state")), std.bytes.of_str(state)) { return .Nobody }
+    let code = part(query, "code")
+    if code.is_empty() || !part(query, "error").is_empty() { .Denied } else { .Code { code } }
+}
+
+priv fn part(query: str, key: str) -> str {
+    std.url.query_param(query, key) catch { std.NotFound {} | std.Malformed { .. } => "" }
+}
+
+priv fn say(fd: std.os.Fd, status: str, line: str) needs { std.sys.Net } {
+    let page = if line.is_empty() { "" } else {
+        "<!doctype html><meta charset=utf-8><title>WatchSub</title><body style='margin:0;height:100vh;display:grid;place-items:center;background:#0b0d10;color:#fff;font:24px Leelawadee UI,sans-serif'>$line</body>"
+    }
+    let all = "HTTP/1.1 $status\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: ${page.len()}\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nConnection: close\r\n\r\n$page"
+    std.sys.Net.send(fd, std.bytes.of_str(all)) catch { std.sys.IoError { .. } => () }
+    std.sys.Net.shutdown_write(fd) catch { std.sys.IoError { .. } => () }
+}
+
+priv fn leave(move v: Visitor) needs { std.sys.Net } {
+    let Visitor { fd, said, .. } = move v
+    said.clear()
+    std.sys.Net.close_quiet(move fd)
+}
