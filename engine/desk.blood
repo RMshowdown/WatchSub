@@ -108,9 +108,11 @@ pub fn Desk.take(mut d: Desk, move order: Order, now: i64, mut news: Vec<News>) 
         .Forget { place } => {
             if place is .Facebook { drop_choices(mut d) }
             let gone = try { watchsub.keep.drop_key(d.dir, place)?; true } catch { watchsub.keep.Error.NotSaved => false }
+            // while its key is still on disk the place stays connected, so its number goes on being read
+            if !gone { news.push(.NotSaved); return }
             watchsub.keep.set_last(mut d.state, place, watchsub.keep.Last {})
             save(d, mut news)
-            news.push(if gone { .Forgotten { place } } else { .NotSaved })
+            news.push(.Forgotten { place })
         }
         .Look { look } => { d.state.look = look; save(d, mut news) }
         .Every { seconds } => {

@@ -93,10 +93,10 @@ test "TikTok is a typed number, and a lost key asks to connect again" {
     provide { std.sys.MemFs, watchsub.secret.Crypt, watchsub.fake.Platforms("ok") } {
         let d = Desk.new("d", watchsub.keep.State {}, 1_000)
         let news: Vec<News> = []
-        d.take(.TikTok { typed: "181" }, 1_000, mut news)
+        d.take(.TikTok { typed: "240" }, 1_000, mut news)
         d.take(.TikTok { typed: "1,200" }, 1_001, mut news)
         d.take(.TikTok { typed: "lots" }, 1_002, mut news)
-        std.test.assert_eq("tiktok", show(news), "connected tiktok ; count tiktok Number { n: 181 }; count tiktok Number { n: 1200 }; rise 181 1200; refused tiktok Strange")
+        std.test.assert_eq("tiktok", show(news), "connected tiktok ; count tiktok Number { n: 240 }; count tiktok Number { n: 1200 }; rise 240 1200; refused tiktok Strange")
         assert d.next() is .None
         news.clear()
         d.take(youtube_order(), 1_000, mut news)

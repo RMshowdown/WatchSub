@@ -19,6 +19,8 @@ pub fn filter(typed: str) -> Option<str> {
     let last = std.text.rfind(t, "/") catch { NotFound { .. } => std.u64.MAX }
     if last != std.u64.MAX { t = t[last + 1..t.len()].clone() }
     if t.is_empty() || t == "@" || t.len() > 200 { return .None }
+    // an API key pasted into the wrong box must never get into an address
+    if t.contains("AIza") && t.len() > 30 { return .None }
     let out = if t.starts_with("UC") && t.len() == 24 { "id=" } else { "forHandle=" }
     if out == "forHandle=" && !t.starts_with("@") { out.push("%40") }
     std.enc.push_percent(mut out, t, .Component)

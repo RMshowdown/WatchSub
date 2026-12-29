@@ -16,5 +16,6 @@ test "what may be typed for a YouTube channel" {
     }
     assert watchsub.youtube.filter("https://www.youtube.com/channel/$id") == .Some("id=$id")
     assert watchsub.youtube.filter("a&key=b#c") == .Some("forHandle=%40a%26key%3Db%23c")
+    assert watchsub.youtube.filter("AIzaSyExampleExampleExampleExample12345") is .None
     for bad in ["", "@", "https://www.youtube.com/"] { assert watchsub.youtube.filter(bad) is .None || bad.contains("com") }
 }
